@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { createGuardedRpc, addressWord, quantity, words, VENUES } from './uniswap-v2.mjs';
-import { WETH } from '../lxr/costs.mjs';
+import { GAS_ASSUMPTIONS, WETH } from '../lxr/costs.mjs';
 import { QUOTE_TOKENS } from '../lxr/discovery.mjs';
 import { assessTokenRisk } from '../risk/index.mjs';
 
@@ -25,7 +25,13 @@ const reads = new Map([['0x8da5cb5b', 10], ['0x18160ddd', 10], ['0x70a08231', 74
 const address = /^0x[0-9a-f]{40}$/;
 const clonePattern = /^0x363d3d373d3d3d363d73([0-9a-f]{40})5af43d82803e903d91602b57fd5bf3/;
 const hex = value => `0x${value.toString(16)}`;
-const probeOverride = value => ({ [PROBE]: { code: PROBE_CODE, balance: value } });
+const GAS_LIMIT = 10_000_000n;
+// The trade pays a real gas price: a node charges nothing by default, and some tokens allow only free sales.
+export function tradeProbe(router, token, value, gasPrice) {
+  return [{ from: PROBE, to: PROBE, value: hex(value), gas: hex(GAS_LIMIT), gasPrice: hex(gasPrice),
+    data: `0xe182a503${[router, WETH, token].map(addressWord).join('')}` },
+  { [PROBE]: { code: PROBE_CODE, balance: hex(value + GAS_LIMIT * gasPrice) } }];
+}
 
 function validateRiskRead(method, params) {
   if (method === 'eth_chainId' || method === 'eth_getBlockByNumber') return;
@@ -41,10 +47,10 @@ function validateRiskRead(method, params) {
         reads.get(call.data.slice(0, 10)) === call.data.length;
     } else {
       // The single permitted override adds the reviewed probe; no existing account or token state is altered.
-      valid = params.length === 3 && Object.keys(call).length === 4 && call.from === PROBE && call.to === PROBE &&
-        /^0x[1-9a-f][0-9a-f]*$/.test(call.value) && BigInt(call.value) <= MAX_TRADE &&
-        Object.values(ROUTERS).some(router => call.data.startsWith(`0xe182a503${addressWord(router)}${addressWord(WETH)}`)) &&
-        /^0x[0-9a-f]{200}$/.test(call.data) && JSON.stringify(override) === JSON.stringify(probeOverride(call.value));
+      const positive = value => /^0x[1-9a-f][0-9a-f]{0,31}$/.test(value);
+      valid = params.length === 3 && positive(call.value) && BigInt(call.value) <= MAX_TRADE && positive(call.gasPrice) &&
+        /^0x[0-9a-f]{200}$/.test(call.data) && Object.values(ROUTERS).some(router => JSON.stringify([call, override]) ===
+          JSON.stringify(tradeProbe(router, `0x${call.data.slice(-40)}`, BigInt(call.value), BigInt(call.gasPrice))));
     }
   }
   if (!valid || !pinned) throw new Error('Only pinned, allowlisted token risk reads are permitted');
@@ -61,6 +67,7 @@ export async function collectTokenEvidence(rpc, token, { nowMs = Date.now(), blo
   if (block && header.hash !== block.hash) throw new Error('Requested block is no longer canonical');
   const observedAtMs = quantity(header.timestamp) * 1000;
   if (nowMs < observedAtMs || nowMs - observedAtMs > 30 * 60_000) throw new Error('Finalized block timestamp is stale or in the future');
+  const gasPrice = BigInt(quantity(header.baseFeePerGas)) + GAS_ASSUMPTIONS.priorityFeeWei;
   const pin = { blockHash: header.hash, requireCanonical: true };
   const codeAt = async target => {
     const code = await rpc('eth_getCode', [target, pin]);
@@ -125,10 +132,9 @@ export async function collectTokenEvidence(rpc, token, { nowMs = Date.now(), blo
   const amountIn = deepest ? [deepest.wethReserve / 1000n, MAX_TRADE].reduce((a, b) => a < b ? a : b) : 0n;
   let simulation = null;
   if (amountIn > 0n) {
-    const value = hex(amountIn);
-    const data = `0xe182a503${[ROUTERS[deepest.venue], WETH, token].map(addressWord).join('')}`;
+    const [call, override] = tradeProbe(ROUTERS[deepest.venue], token, amountIn, gasPrice);
     try {
-      const result = words(await rpc('eth_call', [{ from: PROBE, to: PROBE, value, data }, pin, probeOverride(value)]), 5);
+      const result = words(await rpc('eth_call', [call, pin, override]), 5);
       if (result[0] <= 5n) {
         simulation = { venue: deepest.venue, amountIn, stage: Number(result[0]), quotedBuy: result[1], received: result[2],
           quotedSell: result[3], returned: result[4] };

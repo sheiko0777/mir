@@ -92,7 +92,7 @@ function mockRpc(changes = {}) {
     const special = changes.on?.(method, params, calls);
     if (special !== undefined) return special;
     if (method === 'eth_chainId') return '0x1';
-    if (method === 'eth_getBlockByNumber') return { number: '0x10', hash: HASH, timestamp: `0x${(NOW / 1000 - 60).toString(16)}` };
+    if (method === 'eth_getBlockByNumber') return { number: '0x10', hash: HASH, timestamp: `0x${(NOW / 1000 - 60).toString(16)}`, baseFeePerGas: '0x3b9aca00' };
     if (method === 'eth_getCode') return plainCode;
     if (method === 'eth_getStorageAt') return enc(0);
     const [{ to, data }] = params;
@@ -117,6 +117,18 @@ test('collector pins every state read to one finalized block and simulates again
   for (const { method, params } of calls.filter(c => !['eth_chainId', 'eth_getBlockByNumber'].includes(c.method))) {
     assert.deepEqual(params[method === 'eth_getStorageAt' ? 2 : 1], { blockHash: HASH, requireCanonical: true });
   }
+});
+
+test('the trade is simulated at a real gas price, because a token can allow only free sales', async () => {
+  const { rpc, calls } = mockRpc();
+  await collectTokenEvidence(rpc, TOKEN, { nowMs: NOW });
+  const [call, , override] = calls.find(c => c.params[0]?.to === PROBE).params;
+  // The pinned 1 gwei base fee plus the assumed 1 gwei priority fee.
+  assert.equal(BigInt(call.gasPrice), 2n * 10n ** 9n);
+  // The probe holds the trade and its gas, so a failed sale is the token's doing.
+  assert.equal(BigInt(override[PROBE].balance), BigInt(call.value) + BigInt(call.gas) * BigInt(call.gasPrice));
+  const unpriced = mockRpc({ on: m => m === 'eth_getBlockByNumber' ? { number: '0x10', hash: HASH, timestamp: `0x${(NOW / 1000 - 60).toString(16)}` } : undefined });
+  await assert.rejects(collectTokenEvidence(unpriced.rpc, TOKEN, { nowMs: NOW }), /Invalid RPC quantity/);
 });
 
 test('collector resolves proxies and clones to their implementation code', async () => {
@@ -159,6 +171,7 @@ test('transport permits only the reviewed probe override and reports reverts sep
   const altered = change => { const copy = structuredClone(probeCall); change(copy); return copy; };
   const rejected = [altered(p => { p[2][TOKEN] = { code: '0x00' }; }), altered(p => { p[2][PROBE].code = '0x00'; }),
     altered(p => { p[0].value = '0xde0b6b3a7640000'; }), altered(p => { p[0].from = OWNER; }), altered(p => { p[1] = 'latest'; }),
+    altered(p => { p[0].gasPrice = '0x0'; }), altered(p => { delete p[0].gasPrice; }), altered(p => { p[2][PROBE].balance = '0x1'; }),
     altered(p => { p[0].data = p[0].data.replace(ROUTERS['uniswap-v2'].slice(2), OWNER.slice(2)); }),
     [{ to: TOKEN, data: `0xa9059cbb${'0'.repeat(128)}` }, probeCall[1]]];
   for (const params of rejected) await assert.rejects(guarded('eth_call', params), /allowlisted/);

@@ -33,6 +33,22 @@ test('gas is taken only from a completed simulation on the pinned block', async 
   await assert.rejects(measureRouteGas(reply(), { ...route, quoteToken: address(5) }, snapshot()), /Invalid gas route/);
 });
 
+test('the simulated trade pays a real gas price, because a token can detect a free one', async () => {
+  let sent = null;
+  const capture = async (method, params) => { [sent] = params[0].blockStateCalls; return reply()(); };
+  await measureRouteGas(capture, route, snapshot());
+  const [call] = sent.calls;
+  // The pinned 1 gwei base fee plus the assumed 1 gwei priority fee.
+  assert.equal(BigInt(call.gasPrice), 2n * 10n ** 9n);
+  assert.equal(BigInt(sent.blockOverrides.baseFeePerGas), 10n ** 9n);
+  // The imaginary sender can pay for all of it, so a failure comes from the trade.
+  assert.ok(BigInt(sent.stateOverrides[call.from].balance) >= BigInt(call.gas) * BigInt(call.gasPrice));
+  sent = null;
+  const unpriced = snapshot(); unpriced.gas.baseFeePerGasWei = null;
+  assert.equal((await measureRouteGas(capture, route, unpriced)).status, 'unavailable');
+  assert.equal(sent, null);
+});
+
 test('the simulation transport accepts only the reviewed probe', async () => {
   const requests = [];
   const rpc = createRouteGasRpc({ pause: async () => {}, fetchImpl: async (_, { body }) => {
@@ -46,6 +62,8 @@ test('the simulation transport accepts only the reviewed probe', async () => {
   const changed = edit => { const copy = structuredClone(body); edit(copy, copy.blockStateCalls[0], copy.blockStateCalls[0].calls[0]); return copy; };
   const bad = [[changed((b, s) => { s.stateOverrides[TRADER].code = '0x00'; }), pin], [changed((b, s) => { s.stateOverrides[address(7)] = { balance: '0x1' }; }), pin],
     [changed((b, s, c) => { c.to = address(7); }), pin], [changed((b, s, c) => { c.value = '0x1'; }), pin],
+    [changed((b, s, c) => { c.gasPrice = '0x0'; }), pin], [changed((b, s, c) => { delete c.gasPrice; }), pin],
+    [changed((b, s) => { delete s.blockOverrides; }), pin], [changed((b, s) => { s.blockOverrides.time = '0x1'; }), pin],
     [changed((b, s, c) => { c.data = `0xa9059cbb${c.data.slice(10)}`; }), pin], [changed((b, s) => { s.calls.push(s.calls[0]); }), pin],
     [body, 'latest'], [body, { blockHash: hash, requireCanonical: false }], [undefined, pin]];
   for (const params of bad) await assert.rejects(rpc('eth_simulateV1', params), /Only the pinned/);

@@ -46,6 +46,14 @@ contract SellBlocked is Base {
     }
 }
 
+/// Allows the sale only when gas is free, which is how a simulation without a gas price looks.
+contract PaidSaleBlocked is Base {
+    function _fee(address, address to, uint256) internal view override returns (uint256) {
+        require(to != PAIR || tx.gasprice == 0);
+        return 0;
+    }
+}
+
 contract SellTaxed99 is Base {
     function _fee(address, address to, uint256 amount) internal pure override returns (uint256) {
         return to == PAIR ? amount * 99 / 100 : 0;

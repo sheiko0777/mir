@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createGuardedRpc, addressWord, words } from './uniswap-v2.mjs';
 import { QUOTE_TOKENS } from '../lxr/discovery.mjs';
+import { GAS_ASSUMPTIONS } from '../lxr/costs.mjs';
 
 const { runtimeBytecode: CODE } = JSON.parse(readFileSync(new URL('./route-gas-probe.json', import.meta.url), 'utf8'));
 // Arbitrary addresses with no key or deployed code; they exist only inside a simulation.
@@ -11,25 +12,32 @@ const BALANCE_SLOTS = {
   [QUOTE_TOKENS[0].address]: '0x35488396d6645d8941485cd7d61d0262215a08a7786930869161cc30992d15b9',
   [QUOTE_TOKENS[1].address]: '0xac0aa170ce0133f7c98eb07c9001aa2253b363f5f92773eddd7036a055ad2707'
 };
-const FUNDS = `0x${(2n ** 96n).toString(16).padStart(64, '0')}`;
+const FUNDS = 2n ** 96n;
 const GAS_LIMIT = 10_000_000n;
 const address = /^0x[0-9a-f]{40}$/;
 const uint = value => value.toString(16).padStart(64, '0');
+const hex = value => `0x${value.toString(16)}`;
 const SELECTOR = '0xe3e7840b';
 
-function simulation(quoteToken, data) {
-  return { blockStateCalls: [{ stateOverrides: { [TRADER]: { code: CODE },
-    [quoteToken]: { stateDiff: { [BALANCE_SLOTS[quoteToken]]: FUNDS } } },
-  calls: [{ from: SENDER, to: TRADER, gas: `0x${GAS_LIMIT.toString(16)}`, data }] }], validation: false };
+// The trade pays the scenario's own gas price. A node charges nothing by default, and some tokens
+// check for that: they trade freely in a simulation and block the same trade when gas is paid.
+function simulation(quoteToken, data, baseFee) {
+  return { blockStateCalls: [{ blockOverrides: { baseFeePerGas: hex(baseFee) },
+    stateOverrides: { [TRADER]: { code: CODE }, [SENDER]: { balance: hex(FUNDS) },
+      [quoteToken]: { stateDiff: { [BALANCE_SLOTS[quoteToken]]: `0x${uint(FUNDS)}` } } },
+    calls: [{ from: SENDER, to: TRADER, gas: hex(GAS_LIMIT), gasPrice: hex(baseFee + GAS_ASSUMPTIONS.priorityFeeWei), data }] }],
+  validation: false };
 }
 
 // Only the reviewed probe, holding an imaginary quote balance, may be simulated on a pinned block.
 function validateSimulation(method, params) {
   const [body, pin] = params;
-  const data = body?.blockStateCalls?.[0]?.calls?.[0]?.data;
+  const [block] = body?.blockStateCalls ?? [];
+  const data = block?.calls?.[0]?.data, baseFee = block?.blockOverrides?.baseFeePerGas;
   const quoteToken = Object.keys(BALANCE_SLOTS).find(token => typeof data === 'string' && data.startsWith(SELECTOR + addressWord(token)));
   if (method !== 'eth_simulateV1' || params.length !== 2 || !quoteToken || !/^0x[0-9a-f]{456}$/.test(data) ||
-      JSON.stringify(body) !== JSON.stringify(simulation(quoteToken, data)) ||
+      !/^0x(?:0|[1-9a-f][0-9a-f]{0,31})$/.test(baseFee) ||
+      JSON.stringify(body) !== JSON.stringify(simulation(quoteToken, data, BigInt(baseFee))) ||
       !/^0x[0-9a-f]{64}$/.test(pin?.blockHash) || pin.requireCanonical !== true || Object.keys(pin).length !== 2) {
     throw new Error('Only the pinned route gas simulation is permitted');
   }
@@ -45,8 +53,10 @@ export async function measureRouteGas(rpc, route, snapshot) {
   const data = SELECTOR + [quoteToken, buyPool, sellPool].map(addressWord).join('') +
     [inputQuote, baseOut, outputQuote, baseToken < quoteToken ? 1n : 0n].map(uint).join('');
   const unavailable = { status: 'unavailable', gasUnits: null };
+  const baseFee = snapshot.gas?.baseFeePerGasWei;
+  if (typeof baseFee !== 'bigint') return unavailable;
   let result;
-  try { result = await rpc('eth_simulateV1', [simulation(quoteToken, data), { blockHash: snapshot.blockHash, requireCanonical: true }]); }
+  try { result = await rpc('eth_simulateV1', [simulation(quoteToken, data, baseFee), { blockHash: snapshot.blockHash, requireCanonical: true }]); }
   // The provider may not offer this method; the caller then keeps its labelled assumption.
   catch { return unavailable; }
   const [block] = Array.isArray(result) && result.length === 1 ? result : [];
