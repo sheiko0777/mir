@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import tempfile
 import unittest
@@ -86,7 +87,7 @@ class BotCase(unittest.TestCase):
         self.store, self.telegram, self.chain = Store(":memory:"), FakeTelegram(), FakeChain()
         self.addCleanup(self.store.close)
         self.slept = []
-        self.bot = Bot(self.store, self.telegram, self.chain, clock=lambda: self.chain.now, sleep=self.slept.append)
+        self.bot = Bot(self.store, self.telegram, {"ethereum": self.chain}, clock=lambda: self.chain.now, sleep=self.slept.append)
 
     def say(self, text, chat=7, kind="private"):
         before = len(self.telegram.sent)
@@ -400,6 +401,123 @@ class TestLiquidations(BotCase):
         self.telegram.error = None
         self.say("/delete")
         self.assertEqual(self.store.queued(), [])
+
+
+class TestSeveralMarkets(BotCase):
+    def setUp(self):
+        super().setUp()
+        self.base = FakeChain()
+        self.base.chain_id = 8453
+        self.bot = Bot(self.store, self.telegram, {"ethereum": self.chain, "base": self.base},
+                       clock=lambda: self.chain.now, sleep=self.slept.append)
+
+    def tick(self, seconds=300):
+        self.base.now += seconds
+        return super().tick(seconds)
+
+    def test_each_market_has_its_own_alert(self):
+        self.hf(A, 1.05)
+        self.say(f"/watch {A}")
+        self.assertEqual(["Aave V3 Ethereum" in t for _, t in self.tick()], [True])
+        self.base.accounts[A] = 1010 * SCALE // 1000
+        sent = self.tick()
+        self.assertEqual(["Aave V3 Base" in t for _, t in sent], [True])
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.store.counts(), {"users": 1, "watches": 1})
+
+    def test_status_shows_debt_and_groups_the_rest(self):
+        self.base.accounts[A] = 1050 * SCALE // 1000
+        body = self.say(f"/watch {A}")
+        self.assertIn("Aave V3 Base 0xaaaa", body)
+        self.assertIn("Aave V3 (Ethereum) 0xaaaa", body)
+        del self.base.accounts[A]
+        body = self.say("/list")
+        self.assertIn("Aave V3 (Ethereum, Base) 0xaaaa", body)
+        self.assertEqual(body.count("The position has no debt."), 1)
+
+    def test_an_unreachable_market_is_shown_as_unknown_not_as_no_debt(self):
+        self.base.down = True
+        body = self.say(f"/watch {A}")
+        self.assertIn("Aave V3 (Ethereum) 0xaaaa", body)
+        self.assertIn("Aave V3 Base 0xaaaa", body)
+        self.assertIn("state is unknown", body)
+
+    def test_outage_is_reported_only_where_something_was_at_risk(self):
+        self.base.accounts[A] = 2 * SCALE
+        self.say(f"/watch {A}")
+        self.tick()
+        self.chain.down = self.base.down = True  # no debt on Ethereum, a debt on Base
+        sent = [t for _ in range(20) for _, t in self.tick()]
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Aave V3 Base", sent[0])
+
+    def test_never_read_market_is_reported(self):
+        self.base.down = True
+        self.say(f"/watch {A}")
+        sent = [t for _ in range(20) for _, t in self.tick()]
+        self.assertEqual(["cannot read your position" in t and "Base" in t for t in sent], [True])
+
+    def test_liquidation_link_and_reset_belong_to_the_market(self):
+        self.hf(A, 1.05)
+        self.base.accounts[A] = 1010 * SCALE // 1000
+        self.say(f"/watch {A}")
+        self.tick()
+        self.tick()
+        self.base.now += 60
+        self.chain.now += 60
+        self.base.liquidate(A)
+        sent = self.tick()
+        self.assertEqual(len(sent), 1)  # the Ethereum alert is not repeated
+        self.assertIn("https://basescan.org/tx/0x7e", sent[0][1])
+        self.assertIn("Aave V3 Base", sent[0][1])
+
+    def test_wrong_chain_is_never_read(self):
+        self.base.chain_id = 1
+        self.base.accounts[A] = 900 * SCALE // 1000
+        self.assertNotIn("liquidatable", self.say(f"/watch {A}").lower().split("base")[-1])
+
+
+class TestMigration(unittest.TestCase):
+    OLD = """
+    CREATE TABLE chats (chat_id INTEGER PRIMARY KEY, language TEXT NOT NULL DEFAULT 'both', minimum_level TEXT NOT NULL DEFAULT 'DANGER');
+    CREATE TABLE watches (chat_id INTEGER NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE, owner TEXT NOT NULL,
+      previous_level TEXT, told_level TEXT, told_distance INTEGER, last_alert_at INTEGER, blind_since INTEGER,
+      blind_told INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (chat_id, owner));
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    INSERT INTO chats VALUES (7, 'en', 'CRITICAL');
+    INSERT INTO watches VALUES (7, '0xb', 'DANGER', 'DANGER', 450, 99, NULL, 0), (7, '0xa', NULL, NULL, NULL, NULL, 5, 1);
+    INSERT INTO meta VALUES ('offset', '12');
+    """
+
+    def test_first_version_keeps_users_and_what_they_were_told(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "bot.sqlite3")
+            old = sqlite3.connect(path)
+            old.executescript(self.OLD)
+            old.close()
+            for _ in range(2):  # opening again changes nothing
+                store = Store(path)
+                first, second = store.watches(7)
+                self.assertEqual([first.owner, second.owner], ["0xb", "0xa"])
+                self.assertEqual((first.chat.language, first.previous_level, first.state.distance_bps), ("en", "DANGER", 450))
+                self.assertEqual((second.state.blind_since, second.state.blind_told), (5, True))
+                self.assertIsNone(store.watches(7, "base")[0].previous_level)
+                self.assertEqual(store.get("offset"), "12")
+                store.close()
+            store = Store(path)
+            store.delete_chat(7)
+            for table in ("chats", "watches", "states"):
+                self.assertEqual(store.db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+            store.close()
+
+    def test_newer_database_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "bot.sqlite3")
+            db = sqlite3.connect(path)
+            db.execute("PRAGMA user_version = 99")
+            db.close()
+            with self.assertRaises(ValueError):
+                Store(path)
 
 
 class TestInterruptions(BotCase):

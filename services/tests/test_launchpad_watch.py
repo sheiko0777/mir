@@ -171,11 +171,127 @@ class TestCompetitionCensus(unittest.TestCase):
         self.assertEqual(c["claims_with_tx_meta"], 4)
         self.assertEqual(c["claims_unattributed"], 1)
         self.assertEqual(c["distinct_executors"], 1)
-        self.assertEqual(c["top_executor_share_pct"], "100.0")
+        self.assertEqual(c["top_sender_share_pct"], "100.0")
 
     def test_no_meta_means_unknown_share(self):
         rep = lw.analyze([received(1, WEI, WEI, 1, T0)], "ARC", Provenance.PINNED_FIXTURE, "synthetic")
-        self.assertIsNone(rep["competition"]["top_executor_share_pct"])
+        self.assertIsNone(rep["competition"]["top_sender_share_pct"])
+
+
+def swap(amount0, amount1=0):
+    return {"topics": [lw.TOPIC_V4_SWAP], "data": "0x" + _w(amount0 % 2 ** 256) + _w(amount1 % 2 ** 256) + _w(0) * 4}
+
+
+def receipt(*swaps, sender="0x" + "a1" * 20):
+    return {"from": sender, "to": "0x" + "e1" * 20, "gasUsed": hex(100_000), "effectiveGasPrice": hex(10 ** 9),
+            "logs": list(swaps)}
+
+
+class TestClaimCost(unittest.TestCase):
+    def test_net_uses_every_swap_and_gas(self):
+        cost = lw.claim_cost(receipt(swap(-9 * WEI // 10, 515_000 * WEI), swap(WEI // 100, -15_000 * WEI)))
+        self.assertEqual(int(cost["native_spent_wei"]), 9 * WEI // 10 - WEI // 100)
+        logs = [received(1, WEI, 0, 10, T0), claimed(1, WEI, 0, 11, T0 + DAY, tx="0x01")]
+        c = lw.analyze(logs, "ARC", Provenance.PINNED_FIXTURE, "synthetic", tx_meta={"0x01": cost})["competition"]
+        self.assertEqual(int(c["net_native_wei_total"]), WEI - 9 * WEI // 10 + WEI // 100 - 10 ** 14)
+        self.assertEqual(c["claims_with_token_payout"], 0)
+
+    def test_tokens_from_elsewhere_leave_the_net_unknown(self):
+        cost = lw.claim_cost(receipt())
+        self.assertIsNone(cost["native_spent_wei"])
+        logs = [received(1, WEI, 0, 10, T0), claimed(1, WEI, 0, 11, T0 + DAY, tx="0x01")]
+        c = lw.analyze(logs, "ARC", Provenance.PINNED_FIXTURE, "synthetic", tx_meta={"0x01": cost})["competition"]
+        self.assertIsNone(c["net_native_wei_median"])
+        self.assertIsNone(c["senders"][0]["net_native_wei"])
+
+
+class FakeNode:
+    def __init__(self, logs, head=21_030_000, chain=5042):
+        self.logs, self.head, self.chain, self.calls, self.fail_at = logs, head, chain, [], None
+
+    def require_chain(self, chain_id):
+        if chain_id != self.chain:
+            raise lw.RpcUnavailable("unexpected chain id")
+
+    def call(self, method, params):
+        self.calls.append(method)
+        if self.fail_at is not None and self.calls.count("eth_getLogs") > self.fail_at:
+            raise lw.RpcUnavailable("HTTP 503")
+        if method == "eth_blockNumber":
+            return hex(self.head)
+        if method == "eth_getBlockByNumber":
+            return {"timestamp": hex(T0 + int(params[0], 16) - 21_000_000)}
+        if method == "eth_call":
+            return "0x" + _w(500_000 * WEI)
+        if method == "eth_getTransactionReceipt":
+            return receipt(swap(-WEI // 2))
+        first, last = int(params[0]["fromBlock"], 16), int(params[0]["toBlock"], 16)
+        return [dict(l, blockTimestamp="0x0") for l in self.logs if first <= int(l["blockNumber"], 16) <= last]
+
+
+class TestLiveSource(unittest.TestCase):
+    LOGS = [received(1, WEI, 0, 21_007_000, T0), claimed(1, WEI, 0, 21_007_001, T0), received(2, WEI, 5 * WEI, 21_025_000, T0)]
+
+    def source(self, d, node, clock=lambda: 0):
+        return lw.LiveSource("ARC", os.path.join(d, "x", "history.json"), rpc=node, clock=clock, sleep=lambda _: None)
+
+    def test_reads_history_then_only_new_blocks(self):
+        with tempfile.TemporaryDirectory() as d:
+            node = FakeNode(self.LOGS)
+            s = self.source(d, node)
+            facts = s.update(60)
+            self.assertTrue(facts["complete"])
+            self.assertEqual(facts["threshold"], 500_000 * WEI)
+            self.assertEqual(len(s.state["logs"]), 3)
+            # "0x0" from the node is not a time; the block's own time is used
+            self.assertEqual(int(s.state["logs"][0]["blockTimestamp"], 16), T0 + 7_000)
+            self.assertEqual(s.state["receipts"][self.LOGS[1]["transactionHash"]]["native_spent_wei"], str(WEI // 2))
+            node.calls.clear()
+            node.head += 100
+            again = self.source(d, node)
+            again.update(60)
+            self.assertEqual(node.calls.count("eth_getLogs"), 1)
+            self.assertEqual(node.calls.count("eth_getTransactionReceipt"), 0)
+            self.assertEqual(len(again.state["logs"]), 3)
+
+    def test_interrupted_scan_is_incomplete_and_continues(self):
+        with tempfile.TemporaryDirectory() as d:
+            ticks = iter([0, 1, 100])
+            facts = self.source(d, FakeNode(self.LOGS), clock=lambda: next(ticks)).update(10)
+            self.assertFalse(facts["complete"])
+            facts = self.source(d, FakeNode(self.LOGS)).update(10)
+            self.assertTrue(facts["complete"])
+
+    def test_failure_keeps_what_was_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            node = FakeNode(self.LOGS)
+            node.fail_at = 1
+            with self.assertRaises(lw.SourceUnavailable):
+                self.source(d, node).update(60)
+            node.fail_at = None
+            s = self.source(d, node)
+            self.assertGreater(s.state["next"], 21_006_933)
+            self.assertTrue(s.update(60)["complete"])
+            self.assertEqual(len(s.state["logs"]), 3)
+
+    def test_a_node_that_lacks_the_receipt_is_asked_again(self):
+        for nulls, ok in ((3, True), (99, False)):
+            with self.subTest(nulls), tempfile.TemporaryDirectory() as d:
+                node, left = FakeNode(self.LOGS), [None] * nulls
+                real = node.call
+                node.call = lambda m, p: left.pop() if m == "eth_getTransactionReceipt" and left else real(m, p)
+                s = self.source(d, node)
+                if ok:
+                    self.assertTrue(s.update(60)["complete"])
+                    self.assertEqual(len(s.state["receipts"]), 1)
+                else:
+                    with self.assertRaises(lw.SourceUnavailable):
+                        s.update(60)
+                    self.assertEqual(s.state["receipts"], {})
+
+    def test_wrong_chain_is_refused(self):
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(lw.SourceUnavailable):
+            self.source(d, FakeNode(self.LOGS, chain=1)).update(60)
 
 
 class TestCli(unittest.TestCase):

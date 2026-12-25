@@ -8,12 +8,37 @@ from typing import Dict, List, Optional, Sequence
 from services.common.keccak import event_topic, keccak256
 from services.common.rpc import RpcClient, RpcUnavailable
 
-CHAIN_ID = 1
-POOL = "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2"  # Aave V3 Pool, Ethereum mainnet
-PROTOCOL = "Aave V3 Ethereum"
 SELECTOR = "0x" + keccak256(b"getUserAccountData(address)")[:4].hex()
 TOPIC_LIQUIDATION = event_topic("LiquidationCall(address,address,address,uint256,uint256,address,bool)")
 BATCH = 50
+
+
+@dataclass(frozen=True)
+class Market:
+    key: str             # stored in the database: do not rename
+    network: str         # key of services.common.networks.NETWORKS
+    chain: str           # name shown to users
+    pool: str
+    explorer: str
+    settled_blocks: int  # nodes behind one address can differ by a few blocks
+    log_blocks: int      # about 23 hours; public nodes refuse much older logs
+    log_span: int
+
+    @property
+    def protocol(self) -> str:
+        return f"Aave V3 {self.chain}"
+
+
+# Pools match aave-dao/aave-address-book (checked 2026-12-25).
+MARKETS = {m.key: m for m in (
+    Market("ethereum", "ETHEREUM", "Ethereum", "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2",
+           "https://etherscan.io/tx/", 5, 7_000, 500),
+    Market("arbitrum", "ARBITRUM", "Arbitrum", "0x794a61358d6845594f94dc1db02a252b5b4814ad",
+           "https://arbiscan.io/tx/", 60, 330_000, 9_000),
+    Market("base", "BASE", "Base", "0xa238dd80c259a72e81d7e4664a9801593f98d1c5",
+           "https://basescan.org/tx/", 10, 41_000, 9_000),
+)}
+POOL = MARKETS["ethereum"].pool
 
 
 @dataclass(frozen=True)
@@ -36,7 +61,7 @@ class Liquidation:
     tx_hash: str
 
 
-def read_accounts(rpc: RpcClient, owners: Sequence[str]) -> Snapshot:
+def read_accounts(rpc: RpcClient, owners: Sequence[str], pool: str = POOL) -> Snapshot:
     """Raises RpcUnavailable when the chain cannot be read at all."""
     head = rpc.call("eth_getBlockByNumber", ["latest", False])
     try:
@@ -46,7 +71,7 @@ def read_accounts(rpc: RpcClient, owners: Sequence[str]) -> Snapshot:
     out: Dict[str, Reading] = {}
     for i in range(0, len(owners), BATCH):
         part = owners[i:i + BATCH]
-        replies = rpc.batch([("eth_call", [{"to": POOL, "data": SELECTOR + "0" * 24 + o[2:]}, block]) for o in part])
+        replies = rpc.batch([("eth_call", [{"to": pool, "data": SELECTOR + "0" * 24 + o[2:]}, block]) for o in part])
         for owner, raw in zip(part, replies):
             if isinstance(raw, str) and len(raw) == 2 + 6 * 64:
                 words = [int(raw[2 + k * 64:66 + k * 64], 16) for k in range(6)]
@@ -56,9 +81,9 @@ def read_accounts(rpc: RpcClient, owners: Sequence[str]) -> Snapshot:
     return Snapshot(number, observed_at, out)
 
 
-def read_liquidations(rpc: RpcClient, first_block: int, last_block: int) -> List[Liquidation]:
+def read_liquidations(rpc: RpcClient, first_block: int, last_block: int, pool: str = POOL) -> List[Liquidation]:
     """Every liquidation in the pool between two blocks, oldest first: one request for all users."""
-    logs = rpc.call("eth_getLogs", [{"address": POOL, "topics": [TOPIC_LIQUIDATION],
+    logs = rpc.call("eth_getLogs", [{"address": pool, "topics": [TOPIC_LIQUIDATION],
                                      "fromBlock": hex(first_block), "toBlock": hex(last_block)}])
     try:
         ordered = sorted(logs, key=lambda l: (int(l["blockNumber"], 16), int(l["logIndex"], 16)))

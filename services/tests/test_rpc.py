@@ -7,7 +7,7 @@ import unittest
 import unittest.mock
 import urllib.error
 
-from services.common.rpc import BATCH_PAUSE_SECONDS, RpcClient, RpcError, RpcUnavailable
+from services.common.rpc import BATCH_PAUSE_SECONDS, RpcClient, RpcError, RpcUnavailable, client_for
 
 
 class FakeNode:
@@ -78,6 +78,18 @@ class TestRpcClient(unittest.TestCase):
         with unittest.mock.patch("services.common.rpc.time.monotonic", return_value=time.monotonic() + BATCH_PAUSE_SECONDS + 1):
             self.assertEqual(len(rpc.batch(calls)), 5)
         self.assertEqual(len(node.payloads), 1)
+
+    def test_rate_limit_inside_a_reply_is_retried(self):
+        replies = [{"jsonrpc": "2.0", "id": 1, "error": {"code": -32005, "message": "rate limit exceeded"}}]
+        rpc, node = client(lambda p: replies.pop() if replies else answer(p))
+        rpc.call("eth_call", [])
+        self.assertEqual(len(node.payloads), 2)
+
+    def test_each_network_has_its_own_override(self):
+        with unittest.mock.patch.dict("os.environ", {"MIR_SERVICES_RPC_URL": "https://eth.example",
+                                                     "MIR_SERVICES_RPC_URL_8453": "https://base.example"}):
+            hosts = {n: client_for(n).host for n in ("ETHEREUM", "BASE", "ARBITRUM")}
+        self.assertEqual(hosts, {"ETHEREUM": "eth.example", "BASE": "base.example", "ARBITRUM": "arb1.arbitrum.io"})
 
     def test_refusals_carry_the_http_status(self):
         def refuse(request, timeout=None):

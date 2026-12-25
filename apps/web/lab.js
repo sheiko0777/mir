@@ -9,12 +9,14 @@ const SERVICE_PROVENANCE = { CHAIN_OBSERVED: 'قراءة من الشبكة', PIN
 const SERVICE_STATUS = { ok: 'مكتمل', incomplete: 'غير مكتمل', 'source-unavailable': 'المصدر غير متاح',
   invalid: 'التقرير المحفوظ فشل التحقق — لم تُستخدم بيانات بديلة', 'no-report': 'لا يوجد تقرير بعد' };
 const SUMMARY_LABELS = { positions: 'المراكز', ready: 'جاهزة بلا مخزون', approaching: 'تقترب من الحد', claims: 'مطالبات سابقة',
-  topExecutorSharePct: 'حصة أكبر منفذ %', worstLevel: 'أسوأ مستوى', liquidatable: 'قابلة للتصفية', critical: 'حرجة',
+  topSenderSharePct: 'حصة أكبر منفذ %', claimsWithoutInventory: 'عمليات بلا مخزون', medianNetNative: 'وسيط الصافي (عملة الشبكة)', worstLevel: 'أسوأ مستوى', liquidatable: 'قابلة للتصفية', critical: 'حرجة',
   danger: 'خطر', watch: 'مراقبة', unknown: 'مجهولة',
   liquidations: 'تصفيات مختبرة', alertedInTimeShare: 'سبقها تنبيه بساعة', gatePassed: 'اجتازت البوابة', controls: 'عينة ضابطة',
   controlDangerShare: 'تنبيه خطر بلا تصفية', tokens: 'توكنات', highRisk: 'خطر مرتفع', bad: 'توكنات مصيدة في العينة',
   users: 'مستخدمون', watches: 'عناوين تحت المراقبة', sent: 'رسائل أُرسلت', sendFailures: 'فشل إرسال', readFailures: 'فشل قراءة',
-  detectionRate: 'نسبة الكشف', falseAlarmRate: 'إنذار خاطئ' };
+  detectionRate: 'نسبة الكشف', falseAlarmRate: 'إنذار خاطئ',
+  fills: 'تحويلات منفذة', relayers: 'منفذون', topSharePct: 'حصة الأكبر %', topThreeSharePct: 'حصة أكبر ثلاثة %',
+  entries: 'قيود', unknownEntries: 'قيود مجهولة القيمة', netUsd: 'الصافي بالدولار' };
 const LEVEL_LABELS = { NO_DEBT: 'بلا دين', SAFE: 'آمن', WATCH: 'مراقبة', DANGER: 'خطر', CRITICAL: 'حرج',
   LIQUIDATABLE: 'قابل للتصفية', UNKNOWN: 'مجهول' };
 const summaryValue = (key, value) => value === null || value === undefined ? 'مجهول'

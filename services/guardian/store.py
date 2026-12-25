@@ -16,13 +16,31 @@ CREATE TABLE IF NOT EXISTS chats (
   minimum_level TEXT NOT NULL DEFAULT 'DANGER');
 CREATE TABLE IF NOT EXISTS watches (
   chat_id INTEGER NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE, owner TEXT NOT NULL,
+  PRIMARY KEY (chat_id, owner));
+CREATE TABLE IF NOT EXISTS states (
+  chat_id INTEGER NOT NULL, owner TEXT NOT NULL, market TEXT NOT NULL,
   previous_level TEXT, told_level TEXT, told_distance INTEGER, last_alert_at INTEGER,
   blind_since INTEGER, blind_told INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (chat_id, owner));
+  PRIMARY KEY (chat_id, owner, market),
+  FOREIGN KEY (chat_id, owner) REFERENCES watches (chat_id, owner) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+# Version 0 kept one alert state inside each watch, for Ethereum only.
+MIGRATE_0_TO_1 = """
+BEGIN;
+INSERT INTO states SELECT chat_id, owner, 'ethereum', previous_level, told_level, told_distance, last_alert_at,
+  blind_since, blind_told FROM watches ORDER BY rowid;
+CREATE TABLE new_watches (
+  chat_id INTEGER NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE, owner TEXT NOT NULL,
+  PRIMARY KEY (chat_id, owner));
+INSERT INTO new_watches (chat_id, owner) SELECT chat_id, owner FROM watches ORDER BY rowid;
+DROP TABLE watches;
+ALTER TABLE new_watches RENAME TO watches;
+COMMIT;
+"""
+VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -36,6 +54,7 @@ class Chat:
 class Watch:
     chat: Chat
     owner: str
+    market: str
     previous_level: Optional[str]
     state: AlertState
 
@@ -48,9 +67,15 @@ class Store:
             # Created private: the file links Telegram chats to wallet addresses.
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         self.db = sqlite3.connect(path)
-        self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA secure_delete = ON")
+        if self.db.execute("PRAGMA user_version").fetchone()[0] > VERSION:
+            raise ValueError("this database was written by a newer version of the bot")
         self.db.executescript(SCHEMA)
+        # Decided by the table itself, so an interrupted migration is simply repeated.
+        if "previous_level" in {row[1] for row in self.db.execute("PRAGMA table_info(watches)")}:
+            self.db.executescript(MIGRATE_0_TO_1)  # foreign keys are still off, as rebuilding a table needs
+        self.db.execute(f"PRAGMA user_version = {VERSION}")
+        self.db.execute("PRAGMA foreign_keys = ON")
 
     def close(self) -> None:
         self.db.close()
@@ -80,19 +105,20 @@ class Store:
         with self.db:
             return self.db.execute("DELETE FROM watches WHERE chat_id = ? AND owner = ?", (chat_id, owner)).rowcount > 0
 
-    def watches(self, chat_id: Optional[int] = None) -> List[Watch]:
+    def watches(self, chat_id: Optional[int] = None, market: str = "ethereum") -> List[Watch]:
+        """Every watched address, with its alert state in one market."""
         rows = self.db.execute(
-            "SELECT c.chat_id, c.language, c.minimum_level, w.owner, w.previous_level, w.told_level, w.told_distance, "
-            "w.last_alert_at, w.blind_since, w.blind_told FROM watches w JOIN chats c USING (chat_id) "
-            "WHERE :chat IS NULL OR c.chat_id = :chat ORDER BY w.rowid", {"chat": chat_id}).fetchall()
-        return [Watch(Chat(*r[:3]), r[3], r[4], AlertState(r[5], r[6], r[7], r[8], bool(r[9]))) for r in rows]
+            "SELECT c.chat_id, c.language, c.minimum_level, w.owner, s.previous_level, s.told_level, s.told_distance, "
+            "s.last_alert_at, s.blind_since, s.blind_told FROM watches w JOIN chats c USING (chat_id) "
+            "LEFT JOIN states s ON s.chat_id = w.chat_id AND s.owner = w.owner AND s.market = :market "
+            "WHERE :chat IS NULL OR c.chat_id = :chat ORDER BY w.rowid", {"chat": chat_id, "market": market}).fetchall()
+        return [Watch(Chat(*r[:3]), r[3], market, r[4], AlertState(r[5], r[6], r[7], r[8], bool(r[9]))) for r in rows]
 
     def save_state(self, watch: Watch, previous_level: Optional[str], state: AlertState) -> None:
         with self.db:
-            self.db.execute("UPDATE watches SET previous_level = ?, told_level = ?, told_distance = ?, last_alert_at = ?, "
-                            "blind_since = ?, blind_told = ? WHERE chat_id = ? AND owner = ?",
-                            (previous_level, state.level, state.distance_bps, state.last_alert_at, state.blind_since,
-                             int(state.blind_told), watch.chat.chat_id, watch.owner))
+            self.db.execute("INSERT OR REPLACE INTO states VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (watch.chat.chat_id, watch.owner, watch.market, previous_level, state.level,
+                             state.distance_bps, state.last_alert_at, state.blind_since, int(state.blind_told)))
 
     def counts(self) -> dict:
         one = lambda q: self.db.execute(q).fetchone()[0]
@@ -100,14 +126,14 @@ class Store:
 
     # one-off notices -------------------------------------------------------
     def queue(self, notices: Iterable[Tuple[int, str]], marker: str, value: int,
-              reset: Iterable[Tuple[int, str]] = ()) -> None:
+              reset: Iterable[Tuple[int, str, str]] = ()) -> None:
         """Queues (chat_id, text) notices and moves a progress marker in one
         transaction, so a crash can neither lose nor repeat an event. Alert
-        state is cleared for the (chat_id, owner) pairs in `reset`."""
+        state is cleared for each (chat_id, owner, market) in `reset`."""
         with self.db:
             self.db.executemany("INSERT INTO outbox (chat_id, text) VALUES (?, ?)", list(notices))
-            self.db.executemany("UPDATE watches SET previous_level = NULL, told_level = NULL, told_distance = NULL, "
-                                "last_alert_at = NULL WHERE chat_id = ? AND owner = ?", list(reset))
+            self.db.executemany("UPDATE states SET previous_level = NULL, told_level = NULL, told_distance = NULL, "
+                                "last_alert_at = NULL WHERE chat_id = ? AND owner = ? AND market = ?", list(reset))
             self._put(marker, str(value))
 
     def queued(self) -> List[Tuple[int, int, str]]:

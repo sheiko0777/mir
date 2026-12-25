@@ -58,7 +58,7 @@ TEXT = {
 
 REPLIES = {
     "ar": {
-        "help": ("حارس المراكز يراقب مركزك في Aave V3 على Ethereum وينبهك عند الاقتراب من التصفية.\n\n"
+        "help": ("حارس المراكز يراقب مركزك في Aave V3 على Ethereum وArbitrum وBase وينبهك عند الاقتراب من التصفية.\n\n"
                  "/watch 0x… لبدء مراقبة عنوان\n/list لعرض الحالة الآن\n/unwatch 0x… لإيقاف المراقبة\n"
                  "/level danger أو critical أو watch لاختيار بداية التنبيه\n/lang ar أو en أو both للغة\n"
                  "/delete لحذف كل بياناتك\n\n"
@@ -78,7 +78,7 @@ REPLIES = {
         "outside": "خارج نطاق التنبيه", "no_read": "تعذّرت القراءة الآن. الحالة غير معروفة.",
     },
     "en": {
-        "help": ("Position Guardian watches your Aave V3 position on Ethereum and alerts you when it gets close to "
+        "help": ("Position Guardian watches your Aave V3 positions on Ethereum, Arbitrum and Base and alerts you when it gets close to "
                  "liquidation.\n\n/watch 0x… start watching an address\n/list show the state now\n"
                  "/unwatch 0x… stop watching\n/level danger, critical or watch: where alerts start\n"
                  "/lang ar, en or both\n/delete remove all your data\n\n"
@@ -125,7 +125,8 @@ NOTICES = {
 }
 
 
-def liquidation(protocol: str, owner: str, tx_hash: str, count: int, setting: str) -> str:
+def liquidation(protocol: str, owner: str, tx_hash: str, count: int, setting: str,
+                explorer: str = "https://etherscan.io/tx/") -> str:
     blocks = []
     for lang in languages_for(setting):
         n = NOTICES[lang]
@@ -133,7 +134,7 @@ def liquidation(protocol: str, owner: str, tx_hash: str, count: int, setting: st
         if count > 1:
             lines.append(n["times"].format(n=count))
         if re.fullmatch(r"0x[0-9a-fA-F]{64}", tx_hash):
-            lines.append(n["tx"].format(url=f"https://etherscan.io/tx/{tx_hash}"))
+            lines.append(n["tx"].format(url=explorer + tx_hash))
         blocks.append("\n".join(lines + [n["review"], n["note"]]))
     return "\n\n".join(blocks)
 

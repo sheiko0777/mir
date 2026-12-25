@@ -8,10 +8,11 @@ Mechanism (BaseClaimRecipient / BuybackAndBurnClaimRecipient, Uniswap/liquidity-
     from the caller and sends it to 0xdead.
   So a caller needs no token inventory once attributed currency1 >= threshold.
 
-This module answers, per tokenId, from event logs only:
+This module answers, per tokenId, from event logs and transaction receipts:
   * attributed native / token balances (AmountsReceived - Claimed),
   * token accrual rate and estimated time until the threshold is reached,
-  * who has been winning claims (competition census).
+  * who has been winning claims, and what each claim left after buying the
+    tokens and paying gas (competition census).
 
 It never signs, sends, or simulates transactions. Attributed balances exclude
 fees still inside the v4 position (uncollected), so the shortfall is an upper
@@ -23,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
@@ -31,9 +33,10 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Optional
 
-from services.common.keccak import event_topic
+from services.common.keccak import event_topic, keccak256
 from services.common.networks import LAUNCHPAD as LAUNCHPAD_CONFIG, NETWORKS
 from services.common.report import Provenance, build_report, write_report
+from services.common.rpc import RpcClient, RpcError, RpcUnavailable, client_for
 
 SIG_AMOUNTS_RECEIVED = "AmountsReceived(uint256,uint256,uint256)"
 SIG_CLAIMED = "Claimed(uint256,uint256,uint256,(address,address,uint24,int24,address))"
@@ -42,10 +45,13 @@ SIG_TOKENS_BURNED = "TokensBurned(uint256,address,uint256)"
 TOPIC_AMOUNTS_RECEIVED = event_topic(SIG_AMOUNTS_RECEIVED)
 TOPIC_CLAIMED = event_topic(SIG_CLAIMED)
 TOPIC_TOKENS_BURNED = event_topic(SIG_TOKENS_BURNED)
+TOPIC_V4_SWAP = event_topic("Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)")
+SELECTOR_THRESHOLD = "0x" + keccak256(b"minCurrency1BurnAmount()")[:4].hex()
 
 WEI = 10 ** 18
 DEFAULT_THRESHOLD_WEI = 500_000 * WEI  # minCurrency1BurnAmount; verify per deployment
 SECONDS_PER_DAY = 86_400
+CONFIRMATIONS = 200  # stay behind the head: nodes behind one address can differ by some blocks
 
 STATUS_READY = "READY_NO_INVENTORY"      # attributed token >= threshold now
 STATUS_APPROACHING = "APPROACHING"        # ETA within horizon at observed rate
@@ -104,7 +110,7 @@ def normalize_log(raw: Dict[str, Any]) -> Log:
             block_number=_hex_int(raw["blockNumber"]),
             tx_hash=raw["transactionHash"].lower(),
             log_index=_hex_int(raw["logIndex"]),
-            timestamp=_parse_ts(raw.get("blockTimestamp")),
+            timestamp=_parse_ts(raw.get("blockTimestamp")) or None,  # some nodes send 0x0 for "not provided"
         )
     address = raw["address"]["hash"] if isinstance(raw.get("address"), dict) else raw["address"]
     return Log(  # Blockscout v2
@@ -248,36 +254,80 @@ def classify(pos: PositionState, threshold: int, now_ts: Optional[int],
     }
 
 
-def competition_census(claims: List[ClaimEvent], tx_meta: Dict[str, Dict[str, str]]) -> Dict[str, Any]:
-    """Who wins claims. `tx_meta` maps tx_hash -> {"from":..., "to":...}.
-    The executor is the tx `to` (claim requires a contract caller); `from` is the EOA."""
+def claim_cost(receipt: Dict[str, Any]) -> Dict[str, Any]:
+    """What a claim's transaction paid, from its receipt. Swap amounts are the
+    swapper's balance change, so a negative amount0 is native currency spent.
+    Unknown (None) when the tokens did not come from Uniswap v4 swaps in the
+    same transaction: the burn was then funded in a way we cannot price."""
+    swaps = [log for log in receipt["logs"] if log["topics"] and log["topics"][0].lower() == TOPIC_V4_SWAP]
+    spent = None
+    if swaps:
+        spent = -sum(v - 2 ** 256 if v >> 255 else v for v in (_words(log["data"])[0] for log in swaps))
+    return {"from": receipt["from"], "to": receipt["to"],
+            "gas_wei": str(_hex_int(receipt["gasUsed"]) * _hex_int(receipt["effectiveGasPrice"])),
+            "native_spent_wei": None if spent is None else str(spent)}
+
+
+def _median(values: List[int]) -> Optional[int]:
+    v = sorted(values)
+    return None if not v else (v[(len(v) - 1) // 2] + v[len(v) // 2]) // 2
+
+
+def competition_census(claims: List[ClaimEvent], tx_meta: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Who wins claims. `tx_meta` maps tx_hash -> {"from":..., "to":..., and
+    optionally the costs from claim_cost}. Shares are by sender: one operator
+    often rotates executor contracts, which would hide concentration."""
     executors: Counter = Counter()
     senders: Counter = Counter()
     unknown = 0
-    native_by_executor: Dict[str, int] = defaultdict(int)
+    per_tx = Counter(c.tx_hash for c in claims)
+    native_by_sender: Dict[str, int] = defaultdict(int)
+    net_by_sender: Dict[str, List[int]] = defaultdict(list)
+    nets: List[tuple] = []
     for c in claims:
         meta = tx_meta.get(c.tx_hash)
         if not meta:
             unknown += 1
             continue
-        ex = (meta.get("to") or "unknown").lower()
-        executors[ex] += 1
-        senders[(meta.get("from") or "unknown").lower()] += 1
-        native_by_executor[ex] += c.native_paid
-    known = sum(executors.values())
+        sender = (meta.get("from") or "unknown").lower()
+        executors[(meta.get("to") or "unknown").lower()] += 1
+        senders[sender] += 1
+        native_by_sender[sender] += c.native_paid
+        # A transaction with several claims shares its cost, so none is priced alone.
+        if meta.get("native_spent_wei") is not None and per_tx[c.tx_hash] == 1:
+            net = c.native_paid - int(meta["native_spent_wei"]) - int(meta["gas_wei"])
+            nets.append((c.timestamp, net))
+            net_by_sender[sender].append(net)
+    known = sum(senders.values())
     top_share = None
     if known:
-        top_share = f"{Decimal(executors.most_common(1)[0][1]) * 100 / known:.1f}"
+        top_share = f"{Decimal(senders.most_common(1)[0][1]) * 100 / known:.1f}"
+    stamps = [c.timestamp for c in claims if c.timestamp is not None]
+    recent_from = max(stamps) - 90 * SECONDS_PER_DAY if stamps else None
+    recent = [n for ts, n in nets if ts is not None and recent_from is not None and ts >= recent_from]
+    median, recent_median = _median([n for _, n in nets]), _median(recent)
     return {
         "claims_total": len(claims),
         "claims_with_tx_meta": known,
         "claims_unattributed": unknown,
+        "claims_with_token_payout": sum(c.token_paid > 0 for c in claims),
         "distinct_executors": len(executors),
         "distinct_senders": len(senders),
-        "top_executor_share_pct": top_share,
-        "executors": [
-            {"executor": ex, "claims": n, "native_received_wei": str(native_by_executor[ex])}
-            for ex, n in executors.most_common()
+        "top_sender_share_pct": top_share,
+        "first_claim_ts": min(stamps) if stamps else None,
+        "last_claim_ts": max(stamps) if stamps else None,
+        "claims_with_known_net": len(nets),
+        "net_native_wei_total": str(sum(n for _, n in nets)) if nets else None,
+        "net_native_wei_median": None if median is None else str(median),
+        "last_90d_before_last_claim": {
+            "claims_with_known_net": len(recent),
+            "net_native_wei_total": str(sum(recent)) if recent else None,
+            "net_native_wei_median": None if recent_median is None else str(recent_median),
+        },
+        "senders": [
+            {"sender": a, "claims": n, "native_received_wei": str(native_by_sender[a]),
+             "net_native_wei": str(sum(net_by_sender[a])) if len(net_by_sender[a]) == n else None}
+            for a, n in senders.most_common()
         ],
     }
 
@@ -285,7 +335,9 @@ def competition_census(claims: List[ClaimEvent], tx_meta: Dict[str, Dict[str, st
 def analyze(raw_logs: List[Dict[str, Any]], network: str, provenance: Provenance,
                  source: str, tx_meta: Optional[Dict[str, Dict[str, str]]] = None,
                  now_ts: Optional[int] = None, threshold_wei: int = DEFAULT_THRESHOLD_WEI,
-                 lookback_days: int = 14, horizon_days: int = 7) -> Dict[str, Any]:
+                 lookback_days: int = 14, horizon_days: int = 7,
+                 threshold_block: Optional[int] = None,
+                 scanned: Optional[List[int]] = None) -> Dict[str, Any]:
     cfg = LAUNCHPAD_CONFIG[network]
     logs = [normalize_log(r) for r in raw_logs]
     positions, claims = replay(logs, cfg["recipient"])
@@ -303,6 +355,8 @@ def analyze(raw_logs: List[Dict[str, Any]], network: str, provenance: Provenance
         "source": source,
         "as_of_ts": now_ts,
         "block_range": [min(blocks), max(blocks)] if blocks else None,
+        "scanned_blocks": scanned,
+        "threshold_read_at_block": threshold_block,
         "logs_used": len(logs),
         "threshold_wei": str(threshold_wei),
         "lookback_days": lookback_days,
@@ -315,8 +369,11 @@ def analyze(raw_logs: List[Dict[str, Any]], network: str, provenance: Provenance
             "READY means no token inventory is needed at the attributed balance; it is not a profit "
             "claim. Gas, competition and a fork simulation of collectFees + claim are still required.",
             "ETA assumes the lookback accrual rate continues; launch-token fee flow is bursty.",
+            "threshold_wei was read from the contract." if threshold_block is not None else
             "threshold_wei assumes minCurrency1BurnAmount = 500,000 * 1e18; read it from the "
             "deployed contract before relying on it.",
+            "Net per claim = native received - native spent in Uniswap v4 swaps in the same transaction "
+            "- gas. It leaves out bids that lost, contract deployment, development and hosting.",
         ],
     }
 
@@ -324,6 +381,9 @@ def analyze(raw_logs: List[Dict[str, Any]], network: str, provenance: Provenance
 def render_markdown(report: Dict[str, Any], limit: int = 25) -> str:
     def tok(w: str) -> str:
         return f"{Decimal(w) / WEI:,.0f}"
+
+    def native(w: Optional[str]) -> str:
+        return "UNKNOWN" if w is None else f"{Decimal(w) / WEI:.6f}"
 
     c = report["competition"]
     lines = [
@@ -351,7 +411,10 @@ def render_markdown(report: Dict[str, Any], limit: int = 25) -> str:
         f"- Claims: {c['claims_total']} (with tx sender data: {c['claims_with_tx_meta']}, "
         f"unattributed: {c['claims_unattributed']})",
         f"- Distinct executors: {c['distinct_executors']}; distinct senders: {c['distinct_senders']}; "
-        f"top executor share: {c['top_executor_share_pct'] or 'UNKNOWN'}%",
+        f"top sender share: {c['top_sender_share_pct'] or 'UNKNOWN'}%",
+        f"- Claims that paid out any tokens (the no-inventory case): {c['claims_with_token_payout']}",
+        f"- Net after tokens and gas, {c['claims_with_known_net']} claims: total {native(c['net_native_wei_total'])}, "
+        f"median {native(c['net_native_wei_median'])} native",
         "",
         "## Caveats",
     ] + [f"- {x}" for x in report["caveats"]]
@@ -395,23 +458,83 @@ def fetch_blockscout_logs(network: str, max_pages: int = 50) -> List[Dict[str, A
     raise SourceUnavailable(f"more than {max_pages} pages; window incomplete")
 
 
-def fetch_rpc_logs(rpc_url: str, network: str, from_block: int, to_block: int,
-                   chunk: int = 10_000) -> List[Dict[str, Any]]:
-    recipient = LAUNCHPAD_CONFIG[network]["recipient"]
-    chain = _get_json(rpc_url, json.dumps({"jsonrpc": "2.0", "id": 1, "method": "eth_chainId", "params": []}).encode())
-    if _hex_int(chain.get("result", "0x0")) != NETWORKS[network].chain_id:
-        raise SourceUnavailable(f"RPC chain id {chain.get('result')} != expected {NETWORKS[network].chain_id}")
-    out: List[Dict[str, Any]] = []
-    topics = [[TOPIC_AMOUNTS_RECEIVED, TOPIC_CLAIMED, TOPIC_TOKENS_BURNED]]
-    for start in range(from_block, to_block + 1, chunk):
-        end = min(to_block, start + chunk - 1)
-        body = {"jsonrpc": "2.0", "id": 1, "method": "eth_getLogs",
-                "params": [{"address": recipient, "fromBlock": hex(start), "toBlock": hex(end), "topics": topics}]}
-        resp = _get_json(rpc_url, json.dumps(body).encode())
-        if "error" in resp:
-            raise SourceUnavailable(f"eth_getLogs {start}-{end}: {resp['error']}")
-        out.extend(resp["result"])
-    return out
+class LiveSource:
+    """Reads the recipient's whole history over JSON-RPC and keeps it in a local
+    file, so a scan can stop at any point and later runs read only new blocks."""
+
+    def __init__(self, network: str, path: str, rpc: Optional[RpcClient] = None,
+                 clock=time.monotonic, sleep=time.sleep):
+        self.net, self.cfg, self.path = NETWORKS[network], LAUNCHPAD_CONFIG[network], path
+        self.rpc = rpc or client_for(network, timeout=20)
+        self.clock, self.sleep = clock, sleep
+        self.identity = [self.net.chain_id, self.cfg["recipient"].lower()]
+        self.state: Dict[str, Any] = {"identity": self.identity, "next": self.cfg["first_block"],
+                                      "logs": [], "times": {}, "receipts": {}}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if loaded.get("identity") == self.identity:
+                self.state = loaded
+
+    def save(self) -> None:
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        temporary = self.path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as f:
+            json.dump(self.state, f)
+        os.replace(temporary, self.path)
+
+    def update(self, max_seconds: float) -> Dict[str, Any]:
+        """Returns head facts and whether the history is complete up to it."""
+        try:
+            return self._update(max_seconds)
+        except (RpcUnavailable, RpcError) as e:
+            raise SourceUnavailable(type(e).__name__) from None
+        finally:
+            self.save()
+
+    def _existing(self, method: str, params: List[Any]) -> Dict[str, Any]:
+        """Reads something known to exist. Behind one address some nodes answer
+        null for it and others have it, so ask again before giving up."""
+        for attempt in range(6):
+            found = self.rpc.call(method, params)
+            if found is not None:
+                return found
+            self.sleep(self.net.pause + attempt * 0.5)
+        raise SourceUnavailable(f"{method} found nothing")
+
+    def _update(self, max_seconds: float) -> Dict[str, Any]:
+        deadline = self.clock() + max_seconds
+        self.rpc.require_chain(self.net.chain_id)
+        head = int(self.rpc.call("eth_blockNumber", []), 16) - CONFIRMATIONS
+        block = self._existing("eth_getBlockByNumber", [hex(head), False])
+        threshold = int(self.rpc.call("eth_call", [{"to": self.cfg["recipient"], "data": SELECTOR_THRESHOLD}, hex(head)]), 16)
+        if threshold == 0:
+            raise SourceUnavailable("threshold is zero")
+        state, wanted = self.state, (TOPIC_AMOUNTS_RECEIVED, TOPIC_CLAIMED, TOPIC_TOKENS_BURNED)
+        done = 0
+        while state["next"] <= head and self.clock() < deadline:
+            end = min(head, state["next"] + self.net.log_span - 1)
+            # No topic filter: a node may allow a far shorter range with one, and
+            # this contract emits little else.
+            found = self.rpc.call("eth_getLogs", [{"address": self.cfg["recipient"],
+                                                   "fromBlock": hex(state["next"]), "toBlock": hex(end)}])
+            state["logs"] += [log for log in found if log["topics"] and log["topics"][0].lower() in wanted]
+            state["next"] = end + 1
+            done += 1
+            if done % 100 == 0:
+                self.save()
+            self.sleep(self.net.pause)
+        for log in state["logs"]:
+            number, tx = log["blockNumber"], log["transactionHash"]
+            if number not in state["times"]:
+                state["times"][number] = int(self._existing("eth_getBlockByNumber", [number, False])["timestamp"], 16)
+                self.sleep(self.net.pause)
+            log["blockTimestamp"] = hex(state["times"][number])
+            if log["topics"][0].lower() == TOPIC_CLAIMED and tx not in state["receipts"]:
+                state["receipts"][tx] = claim_cost(self._existing("eth_getTransactionReceipt", [tx]))
+                self.sleep(self.net.pause)
+        return {"head": head, "now_ts": int(block["timestamp"], 16), "threshold": threshold,
+                "complete": state["next"] > head, "scanned": [self.cfg["first_block"], state["next"] - 1]}
 
 
 # ---------------------------------------------------------------------------- CLI
@@ -424,7 +547,7 @@ def service_id(network: str) -> str:
     return f"launchpad-watch-{network.lower()}"
 
 
-def envelope(payload: Dict[str, Any], network: str, provenance: Provenance) -> Dict[str, Any]:
+def envelope(payload: Dict[str, Any], network: str, provenance: Provenance, complete: bool = True) -> Dict[str, Any]:
     counts = payload["status_counts"]
     comp = payload["competition"]
     summary = {
@@ -432,10 +555,14 @@ def envelope(payload: Dict[str, Any], network: str, provenance: Provenance) -> D
         "ready": counts.get(STATUS_READY, 0),
         "approaching": counts.get(STATUS_APPROACHING, 0),
         "claims": comp["claims_total"],
-        "topExecutorSharePct": comp["top_executor_share_pct"],
+        "topSenderSharePct": comp["top_sender_share_pct"],
+        "claimsWithoutInventory": comp["claims_with_token_payout"],
+        "medianNetNative": None if comp["net_native_wei_median"] is None
+        else f"{Decimal(comp['net_native_wei_median']) / WEI:.6f}",
     }
     return build_report(service_id(network), f"{TITLE} ({network})", provenance,
-                        STALE_AFTER_SECONDS, payload, summary=summary, caveats=payload["caveats"])
+                        STALE_AFTER_SECONDS, payload, summary=summary, caveats=payload["caveats"],
+                        status="ok" if complete else "incomplete")
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -444,15 +571,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--logs", help="Saved logs JSON (list, or {'items': [...]}); replayed as PINNED_FIXTURE")
     src.add_argument("--blockscout", action="store_true", help="Fetch recipient logs from the Blockscout v2 API")
-    src.add_argument("--rpc-url", help="JSON-RPC endpoint (never commit a URL that embeds a key)")
-    p.add_argument("--from-block", type=int)
-    p.add_argument("--to-block", type=int)
+    src.add_argument("--live", action="store_true", help="Read the chain over JSON-RPC, continuing from the last run. "
+                     "MIR_SERVICES_RPC_URL_<chain id> replaces the public endpoint")
+    p.add_argument("--max-seconds", type=float, default=600, help="Stop the live scan after this long and continue next time")
     p.add_argument("--tx-meta", help="JSON map tx_hash -> {from, to} for the competition census")
     p.add_argument("--lookback-days", type=int, default=14)
     p.add_argument("--horizon-days", type=int, default=7)
     p.add_argument("--out-dir", default=os.path.join("data", "services"))
     a = p.parse_args(argv)
 
+    live, facts = None, None
     try:
         if a.logs:
             with open(a.logs, encoding="utf-8") as f:
@@ -463,9 +591,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             raw = fetch_blockscout_logs(a.network)
             prov, source = Provenance.CHAIN_OBSERVED, "blockscout-v2"
         else:
-            if a.from_block is None or a.to_block is None:
-                p.error("--rpc-url needs --from-block and --to-block")
-            raw = fetch_rpc_logs(a.rpc_url, a.network, a.from_block, a.to_block)
+            live = LiveSource(a.network, os.path.join(a.out_dir, service_id(a.network), "history.json"))
+            facts = live.update(a.max_seconds)
+            raw = live.state["logs"]
             prov, source = Provenance.CHAIN_OBSERVED, "json-rpc"
     except SourceUnavailable as e:
         # Record the failed attempt separately; never overwrite the last good report
@@ -478,17 +606,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"SOURCE_UNAVAILABLE: {type(e).__name__}")
         return 2
 
-    tx_meta = None
+    tx_meta = live.state["receipts"] if live else None
     if a.tx_meta:
         with open(a.tx_meta, encoding="utf-8") as f:
             tx_meta = {k.lower(): v for k, v in json.load(f).items()}
 
     payload = analyze(raw, a.network, prov, source, tx_meta=tx_meta,
-                      lookback_days=a.lookback_days, horizon_days=a.horizon_days)
-    path = write_report(envelope(payload, a.network, prov), a.out_dir)
+                      lookback_days=a.lookback_days, horizon_days=a.horizon_days,
+                      **({"now_ts": facts["now_ts"], "threshold_wei": facts["threshold"],
+                          "threshold_block": facts["head"], "scanned": facts["scanned"]} if facts else {}))
+    path = write_report(envelope(payload, a.network, prov, facts["complete"] if facts else True), a.out_dir)
     with open(os.path.join(os.path.dirname(path), "latest.md"), "w", encoding="utf-8") as f:
         f.write(render_markdown(payload))
     print(f"{payload['status_counts']} -> {path}")
+    if facts and not facts["complete"]:
+        print(f"History read up to block {facts['scanned'][1]} of {facts['head']}. Run again to continue.")
     return 0
 
 

@@ -60,36 +60,49 @@
 | `RATE_UNKNOWN` | المصدر لم يعطِ أوقات البلوكات؛ المعدل مجهول وليس صفرًا |
 
 ```bash
+# من الشبكة نفسها؛ يوسم CHAIN_OBSERVED. يقرأ من يوم نشر العقد، ويحفظ ما قرأه ويكمل من حيث توقف
+python -m services.launchpad_watch --network ROBINHOOD --live
+python -m services.launchpad_watch --network ARC --live --max-seconds 1500
+
 # من ملف logs محفوظ (JSON-RPC أو Blockscout v2)؛ يوسم PINNED_FIXTURE
 python -m services.launchpad_watch --logs saved_logs.json
-
-# من Blockscout مباشرة؛ يوسم CHAIN_OBSERVED
-python -m services.launchpad_watch --blockscout
-
-# من RPC (يتحقق من chain id أولًا)
-python -m services.launchpad_watch --rpc-url <RPC> --from-block N --to-block M
-
-# تعداد المنافسة: ملف يربط tx_hash -> {"from": EOA, "to": executor}
-python -m services.launchpad_watch --logs saved_logs.json --tx-meta tx_meta.json
 ```
 
-عند رفض المصدر أو صفحة تحدٍّ (Cloudflare): يطبع `SOURCE_UNAVAILABLE`، يخرج بكود 2، يكتب
-`last-attempt.json` فقط، ولا يمس آخر تقرير سليم. لا نحاول تجاوز التحدي. سبب الفشل لا يُحفظ نصًا
-حتى لا يتسرب مفتاح ضمن رابط RPC.
+الحد والأوقات والإيصالات تُقرأ من الشبكة، لا تُفترض. إلى أن تكتمل قراءة التاريخ كله تبقى الحالة `incomplete`. إذا
+انتهى الوقت أعد الأمر نفسه. عند رفض المصدر: يطبع `SOURCE_UNAVAILABLE`، يخرج بكود 2، يكتب `last-attempt.json` فقط،
+ولا يمس آخر تقرير سليم. سبب الفشل لا يُحفظ نصًا حتى لا يتسرب مفتاح ضمن رابط RPC.
 
-### حدود معروفة
+حدود: الرصيد المنسوب لا يشمل الرسوم الباقية داخل مركز v4، فالعجز حد أعلى. والمعدل يفترض استمرار تدفق النافذة. وصافي
+كل عملية لا يشمل المحاولات الخاسرة لمن لم يفز.
 
-- الرصيد المنسوب لا يشمل الرسوم الباقية داخل مركز v4، فالعجز حد أعلى.
-- المعدل يفترض استمرار تدفق نافذة المعدل؛ رسوم توكنات الإطلاق متقطعة.
-- الحد 500,000 × 1e18 افتراض؛ يجب قراءة `minCurrency1BurnAmount` من العقد المنشور.
-- النافذة يجب أن تبدأ من نشر العقد؛ إذا ظهر `Claimed` أكبر من المستلم ترفض الأداة الحساب.
-- chain id لشبكة Robinhood في `services/common/networks.py` غير متحقق منه.
+النتائج في [بحث الدخل](INCOME-RESEARCH-2026-12-25.md).
 
-### حالة التحقق (15 نوفمبر 2026)
+## تعداد منفذي Across
 
-- الاختبارات على logs اصطناعية مبنية من الـ ABI الحقيقي؛ keccak مطابق للمتجهات المعروفة.
-- لا نتائج حية بعد: من بيئة التطوير، Blockscout لـ Arc وRobinhood أعاد HTTP 403، وRPC الخاص بـ Arc
-  لم يتصل. يلزم تشغيله من جهاز أو RPC يصل للشبكة.
+`services/relay_census.py` يقرأ التحويلات المنفذة على Base أو Arbitrum: من ينفذ، والهامش الإجمالي لكل حجم، والغاز من
+إيصالات عينة موزعة على الفترة. الهامش ناقص الغاز **حد أعلى للربح**: لا يشمل رسوم الـ LP أو نقل المخزون أو المخاطر.
+
+```bash
+python -m services.relay_census --network BASE --hours 72
+```
+
+## سجل التكاليف والإيرادات
+
+`services/ledger.py` يقرأ `data/ledger.csv` (تكتبه أنت، خارج Git) ويحسب صافي كل خدمة في الشهر. `?` تعني مبلغًا مجهولًا،
+فيصبح صافي الشهر مجهولًا أيضًا. الملاحظات لا تدخل التقرير.
+
+```
+date,service,kind,usd,note
+2027-01-03,guardian-bot,hosting,-4.50,server
+2027-01-09,guardian-bot,income,10.00,first subscriber
+```
+
+الأنواع: `rpc` و`hosting` و`gas` و`time` و`other` و`income`.
+
+## الشبكات
+
+`services/common/networks.py`. كل عامل يتحقق من chain id قبل القراءة. لاستخدام مزودك: `MIR_SERVICES_RPC_URL` لـ Ethereum،
+و`MIR_SERVICES_RPC_URL_<chain id>` لغيرها، مثل `MIR_SERVICES_RPC_URL_8453` لـ Base.
 
 ## الخدمة الثانية: حارس المراكز (Liquity V2 WETH)
 

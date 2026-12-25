@@ -15,6 +15,8 @@ import urllib.request
 from typing import Any, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
+from services.common.networks import NETWORKS
+
 # Both are free public endpoints with rate limits; set MIR_SERVICES_RPC_URL to
 # use your own for everything.
 DEFAULT_ETHEREUM_RPC = "https://ethereum-rpc.publicnode.com"   # recent state and logs
@@ -22,10 +24,11 @@ ARCHIVE_ETHEREUM_RPC = "https://rpc.mevblocker.io"             # historical stat
 ENV_VAR = "MIR_SERVICES_RPC_URL"
 READ_METHODS = frozenset({
     "eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_call", "eth_getLogs",
-    "eth_getCode", "eth_getStorageAt", "eth_simulateV1",
+    "eth_getCode", "eth_getStorageAt", "eth_simulateV1", "eth_getTransactionReceipt",
 })
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 BATCH_PAUSE_SECONDS = 600
+RATE_LIMITED = -32005  # some nodes report a rate limit as a JSON-RPC error with HTTP 200
 
 
 class RpcUnavailable(Exception):
@@ -53,8 +56,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class RpcClient:
     def __init__(self, url: Optional[str] = None, timeout: int = 12, retries: int = 3,
-                 opener=None, sleep=time.sleep):
-        url = os.environ.get(ENV_VAR) or url or DEFAULT_ETHEREUM_RPC
+                 opener=None, sleep=time.sleep, env: str = ENV_VAR):
+        url = os.environ.get(env) or url or DEFAULT_ETHEREUM_RPC
         if urlsplit(url).scheme != "https":
             raise ValueError("RPC URL must use https")
         self._url = url
@@ -80,7 +83,10 @@ class RpcClient:
                     raw = response.read(MAX_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise RpcUnavailable("response too large")
-                return json.loads(raw)
+                reply = json.loads(raw)
+                if not self._rate_limited(reply):
+                    return reply
+                reason, code = "rate limited", 429
             except urllib.error.HTTPError as e:
                 reason, code = f"HTTP {e.code}", e.code
                 if e.code != 429 and e.code < 500:
@@ -91,6 +97,11 @@ class RpcClient:
             except OSError as e:
                 reason, code = type(e).__name__, None
         raise RpcUnavailable(reason, code)  # the endpoint is deliberately not included
+
+    @staticmethod
+    def _rate_limited(reply: Any) -> bool:
+        error = reply.get("error") if isinstance(reply, dict) else None
+        return isinstance(error, dict) and error.get("code") == RATE_LIMITED
 
     @staticmethod
     def _result(entry: Any) -> Any:
@@ -153,3 +164,13 @@ class RpcClient:
     def require_chain(self, chain_id: int) -> None:
         if int(self.call("eth_chainId", []), 16) != chain_id:
             raise RpcUnavailable("unexpected chain id")
+
+
+def client_for(network: str, **options: Any) -> RpcClient:
+    """A client for one of NETWORKS. MIR_SERVICES_RPC_URL replaces the Ethereum
+    endpoint only; other networks use MIR_SERVICES_RPC_URL_<chain id>. Callers
+    must still use require_chain before trusting an answer."""
+    net = NETWORKS[network]
+    if not net.rpc_url:
+        raise ValueError(f"no endpoint for {network}")
+    return RpcClient(net.rpc_url, env=ENV_VAR if net.chain_id == 1 else net.rpc_variable, **options)
