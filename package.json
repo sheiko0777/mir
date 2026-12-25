@@ -17,11 +17,13 @@
     "bot:pooltogether:live": "node apps/monitor/pooltogether.mjs --live",
     "paper:forward": "node apps/monitor/forward.mjs",
     "start": "node apps/server/server.mjs",
+    "risk": "node apps/monitor/token-risk.mjs",
     "size:demo": "node apps/monitor/sizing-demo.mjs",
     "test": "node tools/test.mjs",
     "test:sdk": "node tools/rea/compare-v2.mjs",
     "test:evm": "node tools/evm/local-quote-check.mjs",
     "test:fork": "node tools/evm/fork-quote-check.mjs",
+    "test:risk-probe": "node tools/evm/risk-probe-check.mjs",
     "test:almanak": "node tools/research/run-almanak-probe.mjs",
     "test:sizing-reference": "node tools/rea/compare-sizing.mjs"
   }
