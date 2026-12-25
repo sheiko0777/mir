@@ -6,7 +6,7 @@ const blocked = new Set(['STALE_OR_FUTURE_SNAPSHOT', 'BUY_SIZE_LIMIT', 'SELL_SIZ
 
 export function compareSizes(snapshot, { inputsQuote, gasUnits = null, priorityFeeWei = null,
   baseFeeFactorBps = 10000, fxPool = null, bufferBps = 50, budgetQuote = null,
-  minNetQuote = 0n } = {}, nowMs = Date.now()) {
+  minNetQuote = 0n, gasUnitsSource } = {}, nowMs = Date.now()) {
   if (!snapshot || snapshot.chainId !== 1 || !Number.isSafeInteger(snapshot.blockNumber) || snapshot.blockNumber < 0 ||
       !/^0x[0-9a-f]{64}$/.test(snapshot.blockHash) ||
       !Number.isSafeInteger(snapshot.capturedAtMs) || snapshot.capturedAtMs < 0 ||
@@ -21,7 +21,7 @@ export function compareSizes(snapshot, { inputsQuote, gasUnits = null, priorityF
   const reports = inputs.map(input => compareMarkets(snapshot, input, nowMs));
   const first = snapshot.pools[0];
   const cost = first ? gasScenario(snapshot, { quoteToken: first.quoteToken, quoteDecimals: first.quoteDecimals,
-    gasUnits, priorityFeeWei, baseFeeFactorBps, fxPool }) : null;
+    gasUnits, priorityFeeWei, baseFeeFactorBps, fxPool, gasUnitsSource }) : null;
   const candidates = reports.flatMap(report => report.routes.map(route => {
     const reasons = route.reasons.filter(r => !cost?.available || !['GAS_VALUATION_UNAVAILABLE', 'UNCERTAINTY_BUFFER_UNSET'].includes(r));
     if (nowMs < snapshot.capturedAtMs || nowMs - snapshot.capturedAtMs > 1800000) reasons.push('STALE_OR_FUTURE_CAPTURE');
@@ -52,6 +52,6 @@ export function compareSizes(snapshot, { inputsQuote, gasUnits = null, priorityF
       'positive-under-assumptions' : 'no-positive-scenario',
     limitations: ['Historical scenario, not an executable opportunity or realized profit.',
       'Best means best of this bounded input grid, not a global optimum.',
-      'Gas units and priority fee are assumptions; no transaction simulation or inclusion check.',
+      'The priority fee is an assumption, as are gas units unless marked simulated; inclusion is not checked.',
       'Token behavior, MEV, failed attempts, approvals and future state remain unmodeled.'] };
 }

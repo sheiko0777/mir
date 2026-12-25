@@ -79,12 +79,13 @@ export function planAgentCycle(view, state = emptyAgentState(), { nowMs = Date.n
   const candidates = [...pairs.values()].map(pair => {
     // Rank evidence collection, never financial confidence; unknown costs always block qualification.
     const crossVenue = pair.gapBps !== null && !pair.reasons.has('NO_CROSS_VENUE_POOL');
-    const gasValued = pair.reasons.has('GAS_UNITS_ASSUMED') && !pair.reasons.has('GAS_VALUATION_UNAVAILABLE');
+    const gasValued = ['GAS_UNITS_ASSUMED', 'GAS_UNITS_SIMULATED'].some(r => pair.reasons.has(r)) && !pair.reasons.has('GAS_VALUATION_UNAVAILABLE');
     let tasks = pair.reasons.has('EMPTY_RESERVES') ? ['WAIT_FOR_LIQUIDITY'] :
       !crossVenue ? ['FIND_SECOND_VENUE'] : ['CHECK_TOKEN_BEHAVIOR', gasValued ? 'VALIDATE_GAS_ASSUMPTIONS' : 'VALUE_GAS', 'REPLAY_SIZED_QUOTES'];
     let score = pair.reasons.has('EMPTY_RESERVES') ? 0 : crossVenue ?
       pair.gapBps !== null && BigInt(pair.gapBps) >= 100n ? 3 : 2 : 1;
     // A price gap that costs already consume, or that no tested size can reach, is not worth chasing first.
+    if (crossVenue && pair.reasons.has('ROUTE_SIMULATION_FAILED')) { tasks = ['CHECK_TOKEN_BEHAVIOR']; score = 0; }
     if (crossVenue && gasValued && pair.reasons.has('NO_TESTED_SIZE_FITS')) { tasks = ['REVIEW_SIZE_CONSTRAINTS', 'REFRESH_RESEARCH']; score = 0; }
     if (crossVenue && gasValued && pair.reasons.has('SCENARIO_NET_BELOW_THRESHOLD')) { tasks = ['REVIEW_COST_ASSUMPTIONS', 'REFRESH_RESEARCH']; score = 0; }
     const reasons = [...new Set([...pair.reasons, 'TOKEN_CHECKS_UNKNOWN', ...(gasValued ? [] : ['GAS_VALUATION_UNAVAILABLE']), 'NET_PROFIT_UNKNOWN'])].sort();

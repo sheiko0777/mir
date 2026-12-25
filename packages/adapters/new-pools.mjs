@@ -1,6 +1,7 @@
 import { VENUES, factoryPairCount, collectPoolWindow, collectPairMarkets } from './uniswap-v2.mjs';
 import { analyzeDiscoveredPair, QUOTE_TOKENS } from '../lxr/discovery.mjs';
 import { searchDiscoveredMarket, summarizeScenario } from '../lxr/discovery-search.mjs';
+import { measureRouteGas } from './route-gas.mjs';
 import { WETH, deepestWethPool } from '../lxr/costs.mjs';
 
 const hashPattern = /^0x[0-9a-f]{64}$/i;
@@ -17,7 +18,7 @@ export async function collectGasPool(rpc, quoteToken, header, nowMs) {
   return deepestWethPool((await collectPairMarkets(rpc, tokens, header, nowMs)).pools);
 }
 
-export async function scanNewPools(rpc, { state = null, limit = 2, minGapBps = 100, nowMs = Date.now() } = {}) {
+export async function scanNewPools(rpc, { state = null, limit = 2, minGapBps = 100, nowMs = Date.now(), gasRpc = null } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !Number.isSafeInteger(nowMs) || nowMs < 0 ||
       !Number.isSafeInteger(minGapBps) || minGapBps < 0 || minGapBps > 1_000_000) throw new Error('Invalid scanner settings');
   if (await rpc('eth_chainId') !== '0x1') throw new Error('Expected Ethereum mainnet');
@@ -71,7 +72,13 @@ export async function scanNewPools(rpc, { state = null, limit = 2, minGapBps = 1
           if (!gasPools.has(analysis.quoteToken)) gasPools.set(analysis.quoteToken, await collectGasPool(rpc, analysis.quoteToken, header, nowMs));
           markets.gasPool = gasPools.get(analysis.quoteToken);
         }
-        analysis.netScenario = summarizeScenario(searchDiscoveredMarket(markets, nowMs).sizing);
+        let { sizing } = searchDiscoveredMarket(markets, nowMs);
+        // Every size shares one gas figure, so measuring the best route cannot change which route is best.
+        if (gasRpc && sizing.bestScenario) {
+          markets.routeGas = await measureRouteGas(gasRpc, sizing.bestScenario, markets);
+          ({ sizing } = searchDiscoveredMarket(markets, nowMs));
+        }
+        analysis.netScenario = summarizeScenario(sizing, markets.routeGas);
       }
       analyzed.set(key, analysis);
     }
