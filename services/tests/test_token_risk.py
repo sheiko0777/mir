@@ -130,9 +130,10 @@ class HolderRpc:
     def call(self, method, params):
         if method == "eth_getLogs":
             return [{"topics": ["0x", "0x", "0x" + word(n)]} for n in (0xA1, 0xA2, 0xA3, 0xA4, 0xA1)]
-        self.sent = params[0]["blockStateCalls"][0]["calls"]
-        return [{"calls": [{"status": "0x0" if x["from"].endswith("a2") and x["to"] == col.ROUTER else "0x1", "returnData": "0x" + word(1)}
-                           for x in self.sent]}]
+        blocks = [b["calls"] for b in params[0]["blockStateCalls"]]
+        self.sent, self.sales_per_block = [x for b in blocks for x in b], [len(b) // 2 for b in blocks]
+        return [{"calls": [{"status": "0x0" if x["from"].endswith("a2") and x["to"] == col.ROUTER else "0x1",
+                            "returnData": "0x" + word(1)} for x in b]} for b in blocks]
 
     def batch(self, calls):
         codes = {"a3": "0x6000", "a4": "0xef0100" + "22" * 20}
@@ -144,6 +145,7 @@ class TestHolderSales(unittest.TestCase):
         rpc = HolderRpc()
         r = col.simulate_holder_sales(rpc, TOKEN, "0x" + "22" * 20, "0x100000")
         self.assertEqual(r, {"holders_tested": 3, "holders_blocked": 1})
+        self.assertEqual(rpc.sales_per_block, [1, 1, 1])  # per-block sell limits must not look like a trap
         sales = rpc.sent[1::2]
         self.assertTrue(all(x["to"] == col.ROUTER and x["data"][10:74] == word(50) for x in sales))  # 0.5% of the pool
 

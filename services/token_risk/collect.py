@@ -186,14 +186,15 @@ def simulate_holder_sales(rpc: RpcClient, token: str, pair: str, block: str) -> 
                if cap and b >= dust and isinstance(code, str) and (code == "0x" or code.startswith("0xef0100"))][:MAX_HOLDERS]
     if not wallets:
         return {"holders_tested": 0, "holders_blocked": 0}
-    calls = []
-    for x, amount in wallets:
-        calls += [{"from": x, "to": token, "data": _data("approve(address,uint256)", ROUTER, 2 ** 256 - 1)},
-                  {"from": x, "to": ROUTER, "data": _sell_data(token, x, amount)}]
-    results = rpc.call("eth_simulateV1", [{"blockStateCalls": [{"calls": calls}]}, block])[0]["calls"]
-    if len(results) != len(calls):
+    # One seller per block: some tokens allow only a few sells in a block, and
+    # putting every sale in one block made such tokens look like traps.
+    blocks = [{"calls": [
+        {"from": x, "to": token, "data": _data("approve(address,uint256)", ROUTER, 2 ** 256 - 1)},
+        {"from": x, "to": ROUTER, "data": _sell_data(token, x, amount)}]} for x, amount in wallets]
+    results = rpc.call("eth_simulateV1", [{"blockStateCalls": blocks}, block])
+    if not isinstance(results, list) or len(results) != len(blocks):
         raise RpcUnavailable("incomplete simulation")
-    return {"holders_tested": len(wallets), "holders_blocked": sum(r["status"] != "0x1" for r in results[1::2])}
+    return {"holders_tested": len(wallets), "holders_blocked": sum(r["calls"][1]["status"] != "0x1" for r in results)}
 
 
 def existed_at(archive: Optional[RpcClient], token: str, block: str) -> Optional[bool]:

@@ -5,7 +5,7 @@ overall level; it never hides behind a pass. The best possible level is
 NO_FLAGS_FOUND, which means these checks found nothing. It does not mean safe.
 
 HOLDER_SELL was added after the first validation run missed a token that blocks
-only chosen buyers; it is therefore judged on a separate holdout sample.
+only chosen buyers. It has not caught a trap in validation yet.
 """
 
 from __future__ import annotations
