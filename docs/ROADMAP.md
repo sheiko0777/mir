@@ -20,8 +20,10 @@ MIR workspace delivered locally: responsive reference-aligned landing, MIR/LXR d
 
 The visual delivery includes original vector masters, a 20-page brand book, tokens, reusable patterns, optimized imagery, social templates, fonts/licenses, browser screenshots and an editable Figma identity board. See outputs/MIR-Brand-Kit-v2 and outputs/reference-alignment.
 
+Phase 2 storage added: the pool monitor persists finalized snapshots in SQLite (`packages/storage`), resumes its window and retry time after a restart, checks the stored tip against the canonical chain every cycle, retains but excludes reorged blocks, and records source health with capped backoff. Stale, missing or reorged evidence is reported unusable, and the recorded sample replays identically. Limits: one RPC source, one monitored window per run, and discovery/research archives remain JSON. Confirmation policy is the `finalized` tag.
+
 Next practical milestone: read-only protocol router quote comparisons, source-health evidence, independent token-risk checks and gas conversion evidence. Keep synthetic and mock-RPC adapters for offline regression checks. Real opportunity qualification remains blocked pending that evidence.
 
-Current layout: `apps/web` for the MIR dashboard, `apps/server` for read-only queries and local assets, `apps/monitor` for collection, `packages/lxr` for research math, `packages/adapters` for sources and `packages/paper` for simulation. Add `packages/storage` once persistent snapshots and paper history are implemented. Do not create empty application frameworks before these responsibilities are needed.
+Current layout: `apps/web` for the MIR dashboard, `apps/server` for read-only queries and local assets, `apps/monitor` for collection, `packages/lxr` for research math, `packages/adapters` for sources and `packages/paper` for simulation. `packages/storage` holds persistent pool snapshots; paper history is not stored there yet. Do not create empty application frameworks before these responsibilities are needed.
 
 Real-money execution, wallet custody, approvals and autonomous transactions are outside all phases of this roadmap. No network service or domain has been provisioned.

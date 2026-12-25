@@ -18,7 +18,7 @@ Run `npm run discover` separately for a bounded new collection, then reload the 
 
 ## Run
 
-Requires Node.js 22 or newer; no dependencies, installation, wallet or API secrets required.
+Requires Node.js 22.13 or newer (built-in SQLite); no dependencies, installation, wallet or API secrets required.
 
 ```sh
 npm test
@@ -52,7 +52,9 @@ Two-venue research now selects USDC/WETH on Uniswap V2 and SushiSwap V2 at one s
 
 LXR now detects newly appended factory pools with persistent checkpoints, distinguishes local first-seen tokens from unknown token age, compares same-pair prices across both venues, and revisits empty or one-venue pairs with supported quote tokens. See [new pool discovery guide (Arabic)](docs/NEW-POOLS.md). This does not certify a token as newly launched or safe.
 
-Still needed: full discovery/event indexing, queryable historical storage/reorg invalidation, independent token-risk evidence, gas valuation, an authenticated hosted platform, historical dashboard views, durable paper journal, observability and deployment. The current server is a local read-only workspace, not a hosted multi-user service. Concentrated-liquidity pools, stable-swap curves, token taxes, MEV and cross-chain routes are unsupported. No license was selected on the owner's behalf.
+Pool monitoring now persists to a local SQLite store with restart resume, reorg invalidation, source health and backoff. `npm run monitor:status` shows whether the stored evidence is currently usable. See [monitor storage](docs/LIVE-MONITOR.md#storage-and-recovery).
+
+Still needed: full discovery/event indexing, independent token-risk evidence, gas valuation, an authenticated hosted platform, historical dashboard views, durable paper journal, observability and deployment. The current server is a local read-only workspace, not a hosted multi-user service. Concentrated-liquidity pools, stable-swap curves, token taxes, MEV and cross-chain routes are unsupported. No license was selected on the owner's behalf.
 
 Fees and reserve price impact are included in each swap estimate. Gas and buffer are explicit synthetic quote-token inputs. A positive estimate does not establish that a trade could execute or earn that amount. The token-check fixture flag is not a security audit.
 
