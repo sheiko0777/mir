@@ -7,18 +7,28 @@ export const ceilDiv = (n, d) => {
   return (n + d - 1n) / d;
 };
 
+// Default research assumptions; discovery replaces the units with a simulated figure when it can.
+export const GAS_ASSUMPTIONS = Object.freeze({ gasUnits: 300000n, priorityFeeWei: 1000000000n });
+
+// The deepest pool is hardest to skew, so it prices gas when several venues list the pair.
+export function deepestWethPool(pools) {
+  const depth = p => p.baseToken === WETH ? p.baseReserve : p.quoteToken === WETH ? p.quoteReserve : 0n;
+  return pools.reduce((best, p) => depth(p) > (best ? depth(best) : 0n) ? p : best, null);
+}
+
 // A historical fee scenario, not a transaction estimate, fee quote or execution guarantee.
 export function gasScenario(snapshot, { quoteToken, quoteDecimals, gasUnits = null, priorityFeeWei = null,
-  baseFeeFactorBps = 10000, fxPool = null } = {}) {
+  baseFeeFactorBps = 10000, fxPool = null, gasUnitsSource = 'user-scenario-not-estimated' } = {}) {
   if (!snapshot || snapshot.chainId !== 1 || !Number.isSafeInteger(snapshot.blockNumber) || snapshot.blockNumber < 0 ||
       !hash.test(snapshot.blockHash) || !address.test(quoteToken) || !Number.isInteger(quoteDecimals) ||
       quoteDecimals < 0 || quoteDecimals > 255 || !Number.isInteger(baseFeeFactorBps) ||
       baseFeeFactorBps < 10000 || baseFeeFactorBps > 100000) throw new Error('Invalid cost identity or policy');
+  if (!['user-scenario-not-estimated', 'simulated-route'].includes(gasUnitsSource)) throw new Error('Invalid gas unit source');
   if (gasUnits !== null && (!uint(gasUnits) || gasUnits === 0n || gasUnits > 10000000n) ||
       priorityFeeWei !== null && !uint(priorityFeeWei)) throw new Error('Invalid gas assumptions');
   const result = { available: false, model: 'historical-fee-scenario-v1', quoteToken, quoteDecimals,
     blockNumber: snapshot.blockNumber, blockHash: snapshot.blockHash, gasQuote: null, gasNativeWei: null,
-    assumptions: { gasUnits, priorityFeeWei, baseFeeFactorBps, gasUnitsSource: 'user-scenario-not-estimated' }, reasons: [] };
+    assumptions: { gasUnits, priorityFeeWei, baseFeeFactorBps, gasUnitsSource }, reasons: [] };
   if (gasUnits === null || priorityFeeWei === null) result.reasons.push('GAS_ASSUMPTIONS_UNSET');
   const gas = snapshot.gas;
   if (gas != null && (gas.blockNumber !== snapshot.blockNumber || gas.blockHash !== snapshot.blockHash ||
@@ -28,7 +38,7 @@ export function gasScenario(snapshot, { quoteToken, quoteDecimals, gasUnits = nu
   result.baseFeePerGasWei = gas.baseFeePerGasWei;
   result.scenarioGasPriceWei = ceilDiv(gas.baseFeePerGasWei * BigInt(baseFeeFactorBps), 10000n) + priorityFeeWei;
   result.gasNativeWei = gasUnits * result.scenarioGasPriceWei;
-  result.reasons.push('GAS_UNITS_ASSUMED', 'PRIORITY_FEE_ASSUMED', 'FUTURE_FEES_UNCERTAIN');
+  result.reasons.push(gasUnitsSource === 'simulated-route' ? 'GAS_UNITS_SIMULATED' : 'GAS_UNITS_ASSUMED', 'PRIORITY_FEE_ASSUMED', 'FUTURE_FEES_UNCERTAIN');
   if (quoteToken === WETH) {
     if (quoteDecimals !== 18) throw new Error('Invalid WETH decimals');
     result.gasQuote = result.gasNativeWei;

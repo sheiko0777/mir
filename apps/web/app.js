@@ -77,6 +77,25 @@ function render() {
   byId('no-results').hidden = filtered().length !== 0;
   document.querySelector('.result-count').textContent = `${filtered().length} observation(s)`;
 }
+function describeTokenRisk(risk) {
+  const name = tokenNames[risk.token] ?? shortAddress(risk.token);
+  if (risk.status !== 'assessed') return `${name}: check unavailable`;
+  const words = code => code.replaceAll('_', ' ').toLowerCase();
+  const found = risk.failed.length ? risk.failed.map(c => `${words(c.id)} (${words(c.reason)})`).join(', ') : 'no indicator found';
+  return `${name}: ${words(risk.level)} · ${found} · ${risk.unknown.length} unresolved`;
+}
+function describeNet(scenario) {
+  if (!scenario) return 'Unknown — gas and risk evidence incomplete';
+  if (scenario.status === 'cost-unknown') return 'Unknown — gas could not be valued in the quote token';
+  const amount = value => `${value.startsWith('-') ? '−' : ''}${formatAtomic(value.replace('-', ''), scenario.quoteDecimals, 8)} ${scenario.quoteLabel}`;
+  const tip = `${formatAtomic(scenario.priorityFeeWei, 9)} gwei tip`;
+  const basis = `${scenario.gasUnitsSimulated ? `Gas units simulated (${scenario.gasUnits}); assumes a ${tip}` :
+    `Assumes ${scenario.gasUnits} gas units and a ${tip}`}. Not actual profit.`;
+  if (scenario.status === 'route-failed') return 'Unknown — the trade failed when simulated at the modeled amounts, so no net is shown. The token may tax, round or restrict transfers.';
+  if (scenario.status === 'no-size-fits') return `Unknown — pools too small for any tested size. Gas alone: ${amount(scenario.gasQuote)}. ${basis}`;
+  return `Scenario ${amount(scenario.netQuote)} on ${amount(scenario.inputQuote)} in: ${amount(scenario.grossQuote)} after pool fees, ` +
+    `minus gas ${amount(scenario.gasQuote)} and buffer ${amount(scenario.bufferQuote)}. ${basis}`;
+}
 function showEvidence(pool, button) {
   const sample = dataset.dataset === 'mock-sample';
   byId('dialog-title').textContent = pairName(pool);
@@ -88,7 +107,8 @@ function showEvidence(pool, button) {
     ['Source', venueNames[pool.venue] ?? pool.venue], ['Block', pool.blockNumber ?? 'Illustrative only'],
     ['Block hash', pool.blockHash ?? 'Illustrative only'], ['Freshness', pool.freshness ?? 'Sample'],
     ['Token age', 'Unknown — a new pool is not proof of a new token'],
-    ['Net profit', 'Unknown — gas and risk evidence incomplete'], ['Qualification', 'Unqualified · no execution'],
+    ['Token risk', pool.tokenRisk?.length ? `${pool.tokenRisk.map(describeTokenRisk).join('; ')}. Not a safety clearance.` : 'Not checked'],
+    ['Net profit', describeNet(pool.scenario)], ['Qualification', 'Unqualified · no execution'],
     ['Reasons', pool.reasons.join(', ')]];
   for (const [label, value] of fields) {
     const term = document.createElement('dt'); term.textContent = label;

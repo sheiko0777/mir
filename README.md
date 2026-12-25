@@ -18,7 +18,7 @@ Run `npm run discover` separately for a bounded new collection, then reload the 
 
 ## Run
 
-Requires Node.js 22 or newer; no dependencies, installation, wallet or API secrets required.
+Requires Node.js 22.13 or newer (built-in SQLite); no dependencies, installation, wallet or API secrets required.
 
 ```sh
 npm test
@@ -52,7 +52,11 @@ Two-venue research now selects USDC/WETH on Uniswap V2 and SushiSwap V2 at one s
 
 LXR now detects newly appended factory pools with persistent checkpoints, distinguishes local first-seen tokens from unknown token age, compares same-pair prices across both venues, and revisits empty or one-venue pairs with supported quote tokens. See [new pool discovery guide (Arabic)](docs/NEW-POOLS.md). This does not certify a token as newly launched or safe.
 
-Still needed: full discovery/event indexing, queryable historical storage/reorg invalidation, independent token-risk evidence, gas valuation, an authenticated hosted platform, historical dashboard views, durable paper journal, observability and deployment. The current server is a local read-only workspace, not a hosted multi-user service. Concentrated-liquidity pools, stable-swap curves, token taxes, MEV and cross-chain routes are unsupported. No license was selected on the owner's behalf.
+`npm run risk -- <token address>` checks one Ethereum token for risk indicators, including a simulated buy and sell that detects blocked sales and transfer taxes. Discovery runs the same check for each token it reports. It never sends a transaction, and a clean result is not proof of safety. See [token risk guide (Arabic)](docs/TOKEN-RISK.md).
+
+Pool monitoring now persists to a local SQLite store with restart resume, reorg invalidation, source health and backoff. `npm run monitor:status` shows whether the stored evidence is currently usable. See [monitor storage](docs/LIVE-MONITOR.md#storage-and-recovery).
+
+Still needed: full discovery/event indexing, token age and holder evidence, gas valuation, an authenticated hosted platform, historical dashboard views, durable paper journal, observability and deployment. The current server is a local read-only workspace, not a hosted multi-user service. Concentrated-liquidity pools, stable-swap curves, token taxes, MEV and cross-chain routes are unsupported. No license was selected on the owner's behalf.
 
 Fees and reserve price impact are included in each swap estimate. Gas and buffer are explicit synthetic quote-token inputs. A positive estimate does not establish that a trade could execute or earn that amount. The token-check fixture flag is not a security audit.
 
@@ -68,7 +72,7 @@ Subsequent viability checks found the selected Base deployment shut down and its
 
 Costed-size research is now available through `npm run size:demo` (explicit synthetic data) and `npm run research` (saved live observations with optional explicit gas assumptions). It compares a bounded size grid after pool fees, gas scenarios and buffer, retaining losses and unknowns. The best modeled case remains unqualified. See [cost identity, commands and limitations](docs/SIZING.md), and [verified open-source reuse](docs/OPEN-SOURCE-REUSE.md).
 
-`npm run agent` plans bounded evidence-collection decisions from saved discovery observations. `npm run agent -- --watch` revisits new reports with adaptive polling, persistent deduplication and an atomic local journal. It is an auditable rules-based agent; no LLM integration is claimed. Unknown token checks and gas valuation keep every live signal unqualified. See [agent scope and phased development](docs/AGENT.md) and [SDK reference research](docs/REA-UNISWAP.md). Processing latency is recorded; it is not a claim of end-to-end market latency or continuous profits.
+`npm run agent` plans bounded evidence-collection decisions from saved discovery observations. `npm run agent -- --watch` revisits new reports with adaptive polling, persistent deduplication and an atomic local journal. It is an auditable rules-based agent; no LLM integration is claimed. Unknown token checks and an assumed priority fee keep every live signal unqualified. See [agent scope and phased development](docs/AGENT.md) and [SDK reference research](docs/REA-UNISWAP.md). Processing latency is recorded; it is not a claim of end-to-end market latency or continuous profits.
 
 ## Costed research and agent review
 
