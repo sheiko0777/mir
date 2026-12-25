@@ -125,6 +125,13 @@ test('net scenarios are shown only when their arithmetic and units agree, and ne
   const empty = { inputQuote: null, grossQuote: null, bufferQuote: null, netQuote: null, buyVenue: null, sellVenue: null };
   const unfit = plan({ ...scenario, ...empty, status: 'no-size-fits', reasons: ['GAS_UNITS_ASSUMED', 'NO_TESTED_SIZE_FITS'] });
   assert.equal(unfit.priority, 0); assert.ok(unfit.tasks.includes('REVIEW_SIZE_CONSTRAINTS'));
+  const failed = plan({ ...scenario, ...empty, status: 'route-failed', reasons: ['GAS_UNITS_ASSUMED', 'ROUTE_SIMULATION_FAILED'] });
+  assert.equal(failed.priority, 0); assert.deepEqual(failed.tasks, ['CHECK_TOKEN_BEHAVIOR']);
+  assert.equal(shown.scenario.gasUnitsSimulated, false);
+  const simulated = { ...scenario, gasUnitsSource: 'simulated-route', reasons: ['GAS_UNITS_SIMULATED'] };
+  assert.equal(view(simulated).observations[0].scenario.gasUnitsSimulated, true);
+  assert.ok(!plan(simulated).reasons.includes('GAS_VALUATION_UNAVAILABLE'));
+  assert.throws(() => view({ ...scenario, gasUnitsSource: 'measured-onchain' }), /net scenario/);
   const unknown = { ...scenario, ...empty, status: 'cost-unknown', gasQuote: null, reasons: ['GAS_UNITS_ASSUMED', 'NATIVE_QUOTE_CONVERSION_UNAVAILABLE'] };
   assert.ok(view(unknown).observations[0].reasons.includes('GAS_VALUATION_UNAVAILABLE'));
   assert.ok(plan(unknown).tasks.includes('VALUE_GAS'));

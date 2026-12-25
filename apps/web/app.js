@@ -88,7 +88,10 @@ function describeNet(scenario) {
   if (!scenario) return 'Unknown — gas and risk evidence incomplete';
   if (scenario.status === 'cost-unknown') return 'Unknown — gas could not be valued in the quote token';
   const amount = value => `${value.startsWith('-') ? '−' : ''}${formatAtomic(value.replace('-', ''), scenario.quoteDecimals, 8)} ${scenario.quoteLabel}`;
-  const basis = `Assumes ${scenario.gasUnits} gas units and a ${formatAtomic(scenario.priorityFeeWei, 9)} gwei tip. Not actual profit.`;
+  const tip = `${formatAtomic(scenario.priorityFeeWei, 9)} gwei tip`;
+  const basis = `${scenario.gasUnitsSimulated ? `Gas units simulated (${scenario.gasUnits}); assumes a ${tip}` :
+    `Assumes ${scenario.gasUnits} gas units and a ${tip}`}. Not actual profit.`;
+  if (scenario.status === 'route-failed') return 'Unknown — the trade failed when simulated, so no net is shown. The token may tax or restrict transfers.';
   if (scenario.status === 'no-size-fits') return `Unknown — pools too small for any tested size. Gas alone: ${amount(scenario.gasQuote)}. ${basis}`;
   return `Scenario ${amount(scenario.netQuote)} on ${amount(scenario.inputQuote)} in: ${amount(scenario.grossQuote)} after pool fees, ` +
     `minus gas ${amount(scenario.gasQuote)} and buffer ${amount(scenario.bufferQuote)}. ${basis}`;

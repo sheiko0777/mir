@@ -25,5 +25,6 @@ async function build(name, output, select) {
 }
 
 await build('TokenTradeProbe.sol', '../../packages/risk/trade-probe.json', code => code.TokenTradeProbe);
+await build('RouteGasProbe.sol', '../../packages/adapters/route-gas-probe.json', code => code.RouteGasProbe);
 await build('HostileTokens.sol', 'contracts/hostile-tokens.json', code => code);
 console.log(flag ? 'Committed bytecode matches its source' : 'Bytecode rebuilt');

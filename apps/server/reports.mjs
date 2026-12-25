@@ -38,7 +38,10 @@ function normalizeScenario(scenario, prices) {
   const quoteToken = scenario.quoteToken?.toLowerCase();
   const venues = [scenario.buyVenue, scenario.sellVenue];
   const costed = status === 'costed';
-  if (!['costed', 'no-size-fits', 'cost-unknown'].includes(status) || !QUOTES.has(quoteToken) ||
+  // Reports saved before gas was simulated carry no source; their units were assumed.
+  const gasUnitsSource = scenario.gasUnitsSource ?? 'user-scenario-not-estimated';
+  if (!['costed', 'no-size-fits', 'cost-unknown', 'route-failed'].includes(status) ||
+      !['user-scenario-not-estimated', 'simulated-route'].includes(gasUnitsSource) || !QUOTES.has(quoteToken) ||
       prices.length < 2 || prices.some(p => p.quoteToken?.toLowerCase() !== quoteToken) ||
       !units(scenario.gasUnits) || !units(scenario.priorityFeeWei) || !integer(scenario.bufferBps) ||
       (status === 'cost-unknown' ? gasQuote !== null : !units(gasQuote)) ||
@@ -49,7 +52,7 @@ function normalizeScenario(scenario, prices) {
           BigInt(netQuote) !== BigInt(grossQuote) - BigInt(gasQuote) - BigInt(bufferQuote) :
         [inputQuote, grossQuote, bufferQuote, netQuote].some(v => v !== null))) throw new Error('Invalid net scenario');
   const { label, decimals } = QUOTES.get(quoteToken);
-  return { status, quoteLabel: label, quoteDecimals: decimals, gasUnits: scenario.gasUnits, priorityFeeWei: scenario.priorityFeeWei,
+  return { status, quoteLabel: label, quoteDecimals: decimals, gasUnits: scenario.gasUnits, gasUnitsSimulated: gasUnitsSource === 'simulated-route', priorityFeeWei: scenario.priorityFeeWei,
     bufferBps: scenario.bufferBps, gasQuote, inputQuote, grossQuote, bufferQuote, netQuote,
     buyVenue: scenario.buyVenue, sellVenue: scenario.sellVenue, reasons: scenario.reasons };
 }

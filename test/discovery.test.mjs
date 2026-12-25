@@ -120,12 +120,23 @@ test('gap thresholds and quote normalization work without floating point', async
 test('scan reports a net scenario in the pair quote token and fetches a conversion pool only for USDC', async () => {
   const lookups = calls => calls.filter(c => c.params[0]?.data?.startsWith('0xe6a43905') && [weth, usdc].every(t => c.params[0].data.includes(t.slice(2)))).length;
   const scan = async options => { const s = source({ baseFeePerGas: '0x3b9aca00', ...options });
-    return { calls: s.calls, result: await scanNewPools(s.rpc, { limit: 1, nowMs }) }; };
+    return { calls: s.calls, result: await scanNewPools(s.rpc, { limit: 1, nowMs, gasRpc: options?.gasRpc ?? null }) }; };
   const inWeth = await scan();
   const native = inWeth.result.report.discoveries[0].analysis.netScenario;
   assert.equal(native.gasQuote, 600000000000000n);
   assert.equal(native.conversionPool, null);
   assert.equal(lookups(inWeth.calls), 0);
+  // The simulated figure is measured once, on the pair's best route, and replaces the assumption.
+  const simulations = [];
+  const gasRpc = async (method, params) => { simulations.push(params);
+    const data = params[0].blockStateCalls[0].calls[0].data;
+    return [{ parentHash: params[1].blockHash, calls: [{ status: '0x1', gasUsed: '0x249f0',
+      returnData: `0x${'4'.padStart(64, '0')}${data.slice(10 + 5 * 64, 10 + 6 * 64)}` }] }]; };
+  const measured = (await scan({ gasRpc })).result.report.discoveries[0].analysis.netScenario;
+  assert.equal(simulations.length, 1);
+  assert.equal(measured.gasUnits, 150000n);
+  assert.equal(measured.gasQuote, 300000000000000n);
+  assert.equal(measured.gasUnitsSource, 'simulated-route');
   const inUsdc = await scan({ quote: usdc });
   const converted = inUsdc.result.report.discoveries[0].analysis.netScenario;
   assert.equal(converted.gasQuote, 1200000n);
