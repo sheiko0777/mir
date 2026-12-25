@@ -123,6 +123,16 @@ def envelope(payload: Dict[str, Any], provenance: Provenance) -> Dict[str, Any]:
                         summary=summary, caveats=CAVEATS, status=status, generated_at=observed)
 
 
+def unwrap_capture(document: Any) -> Any:
+    """liquity_screen.py saves {'kind': 'liquity-screen-capture', 'analysis': <screen> | None}.
+    A bare screen document is accepted too."""
+    if isinstance(document, dict) and document.get("kind") == "liquity-screen-capture":
+        if not isinstance(document.get("analysis"), dict):
+            raise InvalidScreen("the capture failed and holds no analysis")
+        return document["analysis"]
+    return document
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(description="Position Guardian for a saved Liquity V2 WETH screen (read-only)")
     p.add_argument("--screen", required=True, help="JSON written by tools/research/liquity_screen.py")
@@ -132,9 +142,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = p.parse_args(argv)
     with open(a.screen, encoding="utf-8") as f:
         document = json.load(f)
-    screen = document.get("result", document) if isinstance(document, dict) else document
     now = a.now if a.now is not None else int(time.time())
     try:
+        screen = unwrap_capture(document)
         payload = assess_screen(screen, now=now, watch=a.watch.split(",") if a.watch else None)
     except InvalidScreen as e:
         print(f"INVALID_SCREEN: {e}")

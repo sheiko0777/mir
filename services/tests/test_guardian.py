@@ -245,10 +245,14 @@ class TestLiquityAdapter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "screen.json")
             with open(path, "w", encoding="utf-8") as f:
-                json.dump({"kind": "liquity-screen-capture", "result": screen(SAMPLE)}, f)
+                json.dump({"kind": "liquity-screen-capture", "analysis": screen(SAMPLE)}, f)
             self.assertEqual(liquity.main(["--screen", path, "--now", "1763200010", "--out-dir", d]), 0)
             with open(os.path.join(d, "guardian-liquity-weth", "latest.json"), encoding="utf-8") as f:
                 rep = json.load(f)
+            failed = os.path.join(d, "failed.json")
+            with open(failed, "w", encoding="utf-8") as f:
+                json.dump({"kind": "liquity-screen-capture", "analysis": None, "failure": "x"}, f)
+            self.assertEqual(liquity.main(["--screen", failed, "--out-dir", d]), 2)
             bad = os.path.join(d, "bad.json")
             with open(bad, "w", encoding="utf-8") as f:
                 json.dump({"kind": "nope"}, f)

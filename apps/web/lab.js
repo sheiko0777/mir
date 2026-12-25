@@ -10,11 +10,15 @@ const SERVICE_STATUS = { ok: 'مكتمل', incomplete: 'غير مكتمل', 'sou
   invalid: 'التقرير المحفوظ فشل التحقق — لم تُستخدم بيانات بديلة', 'no-report': 'لا يوجد تقرير بعد' };
 const SUMMARY_LABELS = { positions: 'المراكز', ready: 'جاهزة بلا مخزون', approaching: 'تقترب من الحد', claims: 'مطالبات سابقة',
   topExecutorSharePct: 'حصة أكبر منفذ %', worstLevel: 'أسوأ مستوى', liquidatable: 'قابلة للتصفية', critical: 'حرجة',
-  danger: 'خطر', watch: 'مراقبة', unknown: 'مجهولة' };
+  danger: 'خطر', watch: 'مراقبة', unknown: 'مجهولة',
+  liquidations: 'تصفيات مختبرة', alertedInTimeShare: 'سبقها تنبيه بساعة', gatePassed: 'اجتازت البوابة', controls: 'عينة ضابطة',
+  controlDangerShare: 'تنبيه خطر بلا تصفية', tokens: 'توكنات', highRisk: 'خطر مرتفع', bad: 'توكنات مصيدة في العينة',
+  detectionRate: 'نسبة الكشف', falseAlarmRate: 'إنذار خاطئ' };
 const LEVEL_LABELS = { NO_DEBT: 'بلا دين', SAFE: 'آمن', WATCH: 'مراقبة', DANGER: 'خطر', CRITICAL: 'حرج',
   LIQUIDATABLE: 'قابل للتصفية', UNKNOWN: 'مجهول' };
 const summaryValue = (key, value) => value === null || value === undefined ? 'مجهول'
-  : key === 'worstLevel' ? LEVEL_LABELS[value] ?? 'غير معتمد' : value;
+  : key === 'worstLevel' ? LEVEL_LABELS[value] ?? 'غير معتمد'
+  : typeof value === 'boolean' ? (value ? 'نعم' : 'لا') : value;
 function age(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return 'مجهول';
   if (seconds < 3600) return `${Math.floor(seconds / 60)} دقيقة`;
