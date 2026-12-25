@@ -4,8 +4,8 @@ Question: polling hourly, would a user have been alerted at least one hour
 before the liquidation? A control group of borrowers who were NOT liquidated
 measures the other side: how often the same policy alerts people for nothing.
 
-The policy below was fixed before the first run. Do not tune it on the window
-it is evaluated on; use a new window for any changed policy.
+The sampling policy below was fixed before the first run. Do not tune the alert
+policy on the window it is evaluated on; use a new window (--end-block).
 
 Read-only: event logs plus historical getUserAccountData calls. User addresses
 are public chain data, but reports carry aggregates only.
@@ -26,8 +26,8 @@ from services.common.keccak import event_topic, keccak256
 from services.common.report import Provenance, build_report, write_report
 from services.common.rpc import ARCHIVE_ETHEREUM_RPC, RpcClient, RpcError, RpcUnavailable
 from services.guardian.risk import (
-    LEVEL_CRITICAL, LEVEL_DANGER, LEVEL_WATCH, SCALE, SEVERITY, AlertState,
-    Thresholds, assess_health_factor, decide_alert,
+    ALERT_RECOVERED, ALERT_ESCALATED, ALERT_REMINDER, ALERT_WORSENED, LEVEL_CRITICAL, LEVEL_DANGER, LEVEL_WATCH,
+    SCALE, SEVERITY, AlertPolicy, AlertState, Thresholds, assess_health_factor, decide_alert,
 )
 
 SERVICE = "guardian-backtest-aave-v3"
@@ -79,18 +79,37 @@ def lead_hours(observations: Sequence[Observation], minimum_level: str,
     return start
 
 
-def alerts_sent(observations: Sequence[Observation], thresholds: Thresholds = Thresholds()) -> Counter:
-    """Runs the real alert policy over the series and counts messages by kind."""
-    state, previous, sent = AlertState(), None, Counter()
+def pushes(observations: Sequence[Observation], thresholds: Thresholds = Thresholds(),
+           policy: AlertPolicy = AlertPolicy()) -> List[Tuple[int, str]]:
+    """Runs the real alert policy over the series: [(hours before, message kind)]."""
+    state, previous, sent = AlertState(), None, []
     for o in sorted(observations, key=lambda o: -o.hours_before):
         a = assess_health_factor(o.health_factor, thresholds, previous, has_debt=o.debt_base > 0)
         if a.known:
             previous = a.level
-        decision = decide_alert(state, a, -o.hours_before * 3600)
+        decision = decide_alert(state, a, -o.hours_before * 3600, policy)
         state = decision.state
         if decision.alert:
-            sent[decision.alert] += 1
+            sent.append((o.hours_before, decision.alert))
     return sent
+
+
+def alerts_sent(observations: Sequence[Observation], thresholds: Thresholds = Thresholds()) -> Counter:
+    return Counter(kind for _, kind in pushes(observations, thresholds))
+
+
+def push_lead_hours(observations: Sequence[Observation]) -> Optional[int]:
+    """Hours between the first warning still standing and the liquidation.
+    A warning followed by a recovery message no longer counts."""
+    first = None
+    for hours, kind in pushes(observations):
+        if hours == 0:
+            continue
+        if kind == ALERT_RECOVERED:
+            first = None
+        elif first is None and kind in (ALERT_ESCALATED, ALERT_WORSENED, ALERT_REMINDER):
+            first = hours
+    return first
 
 
 def _share(part: int, whole: int) -> Optional[str]:
@@ -138,12 +157,24 @@ def summarize(liquidated: List[List[Observation]], controls: List[List[Observati
                       for o in r) for r in with_debt)
         ever[level] = {"alerted": hit, "share": _share(hit, len(with_debt))}
     result["controlAlerts"] = ever
-    messages = [sum(alerts_sent(r).values()) for r in with_debt]
+    kinds = [alerts_sent(r) for r in with_debt]
+    messages = [sum(k.values()) for k in kinds]
+    result["controlUsersMessaged"] = {"count": sum(m > 0 for m in messages),
+                                      "share": _share(sum(m > 0 for m in messages), len(messages))}
+    result["controlMessageKinds"] = dict(sum(kinds, Counter()))
     result["controlMessagesPerUserPerDay"] = (
         f"{sum(messages) / len(messages) * 24 / policy.lookback_hours:.2f}" if messages else None)
 
-    share = float(result["lead"][LEVEL_WATCH]["share"] or 0)
-    result["gate"] = {"requiredShare": policy.required_share, "observedShare": result["lead"][LEVEL_WATCH]["share"],
+    # The gate counts messages that would really have been sent, not levels.
+    leads = [push_lead_hours(r) for r in liquidated]
+    warned = sorted(v for v in leads if v is not None and v >= policy.required_lead_hours)
+    result["pushed"] = {"inTime": len(warned), "share": _share(len(warned), len(leads)),
+                        "medianLeadHours": warned[len(warned) // 2] if warned else None,
+                        "messagesPerLiquidatedUser": (
+                            f"{sum(sum(alerts_sent(r).values()) for r in liquidated) / len(liquidated):.2f}"
+                            if liquidated else None)}
+    share = float(result["pushed"]["share"] or 0)
+    result["gate"] = {"requiredShare": policy.required_share, "observedShare": result["pushed"]["share"],
                       "passed": bool(liquidated) and share >= policy.required_share}
     return result
 
@@ -155,7 +186,7 @@ def _ranked(items: Sequence[Any], key) -> List[Any]:
     return sorted(items, key=lambda i: hashlib.sha256(key(i).encode()).hexdigest())
 
 
-def fetch_logs(rpc: RpcClient, topic: str, start: int, end: int, chunk: int = 5_000) -> List[Dict[str, Any]]:
+def fetch_logs(rpc: RpcClient, topic: str, start: int, end: int, chunk: int = 800) -> List[Dict[str, Any]]:
     ranges = [(b, min(end, b + chunk - 1)) for b in range(start, end + 1, chunk)]
     with ThreadPoolExecutor(4) as pool:
         parts = pool.map(lambda r: rpc.call("eth_getLogs", [{
@@ -247,7 +278,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     payload = {"policy": asdict(policy), "window": meta, "result": result, "source": rpc.host}
     summary = {"liquidations": result["liquidations"], "alertedInTimeShare": result["gate"]["observedShare"],
                "gatePassed": result["gate"]["passed"], "controls": result["controlsWithDebt"],
-               "controlDangerShare": result["controlAlerts"][LEVEL_DANGER]["share"]}
+               "controlDangerShare": result["controlAlerts"][LEVEL_DANGER]["share"],
+               "controlMessagesPerDay": result["controlMessagesPerUserPerDay"]}
     status = "ok" if c["failedReads"] == 0 and result["liquidations"] else "incomplete"
     report = build_report(SERVICE, "Position Guardian backtest: Aave V3 Ethereum", Provenance.CHAIN_OBSERVED,
                           30 * 86_400, payload, summary=summary, caveats=CAVEATS, status=status)

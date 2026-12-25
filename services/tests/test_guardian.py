@@ -9,10 +9,10 @@ import unittest
 from services.common.report import validate_report
 from services.guardian import liquity
 from services.guardian.risk import (
-    ALERT_DATA_RESTORED, ALERT_DATA_UNAVAILABLE, ALERT_ESCALATED, ALERT_RECOVERED, ALERT_REMINDER,
+    ALERT_DATA_RESTORED, ALERT_DATA_UNAVAILABLE, ALERT_ESCALATED, ALERT_RECOVERED, ALERT_REMINDER, ALERT_WORSENED,
     LEVEL_CRITICAL, LEVEL_DANGER, LEVEL_LIQUIDATABLE, LEVEL_NO_DEBT, LEVEL_SAFE, LEVEL_UNKNOWN,
     LEVEL_WATCH, REASON_DATA_STALE, REASON_INVALID_INPUT, REASON_PRICE_UNKNOWN, REASON_ZERO_COLLATERAL,
-    SCALE, AlertState, Assessment, Thresholds, assess_collateral_ratio, assess_health_factor,
+    SCALE, AlertPolicy, AlertState, Assessment, Thresholds, assess_collateral_ratio, assess_health_factor,
     decide_alert, price_drop_percent, worst,
 )
 
@@ -128,52 +128,74 @@ class TestHealthFactor(unittest.TestCase):
         self.assertIsNone(assess_health_factor(2 * SCALE).liquidation_price)
 
 
-def _a(level):
-    return Assessment(level, None if level == LEVEL_UNKNOWN else 500, None)
+DISTANCE = {LEVEL_NO_DEBT: None, LEVEL_UNKNOWN: None, LEVEL_SAFE: 4000, LEVEL_WATCH: 2000, LEVEL_DANGER: 800,
+            LEVEL_CRITICAL: 250, LEVEL_LIQUIDATABLE: 0}
+HOUR = 3600
+
+
+def _a(level, distance=None):
+    return Assessment(level, DISTANCE[level] if distance is None else distance, None)
+
+
+def run_policy(readings, policy=AlertPolicy()):
+    """readings: [(hour, assessment)]. Returns [(hour, alert)] for the messages sent."""
+    state, sent = AlertState(), []
+    for hour, a in readings:
+        d = decide_alert(state, a, int(hour * HOUR), policy)
+        state = d.state
+        if d.alert:
+            sent.append((hour, d.alert))
+    return sent
 
 
 class TestAlertPolicy(unittest.TestCase):
-    def test_first_reading(self):
-        self.assertIsNone(decide_alert(AlertState(), _a(LEVEL_SAFE), 0).alert)
-        self.assertEqual(decide_alert(AlertState(), _a(LEVEL_DANGER), 0).alert, ALERT_ESCALATED)
+    def test_watch_is_not_pushed_unless_chosen(self):
+        readings = [(h, _a(LEVEL_WATCH)) for h in range(3)]
+        self.assertEqual(run_policy(readings), [])
+        self.assertEqual(run_policy(readings, AlertPolicy(minimum_level=LEVEL_WATCH)), [(0, ALERT_ESCALATED)])
 
-    def test_escalate_remind_recover(self):
-        s = decide_alert(AlertState(), _a(LEVEL_WATCH), 0).state
-        d = decide_alert(s, _a(LEVEL_DANGER), 10)
-        self.assertEqual(d.alert, ALERT_ESCALATED)
-        # no repeat inside the reminder interval
-        self.assertIsNone(decide_alert(d.state, _a(LEVEL_DANGER), 10 + 3600).alert)
-        r = decide_alert(d.state, _a(LEVEL_DANGER), 10 + 6 * 3600)
-        self.assertEqual(r.alert, ALERT_REMINDER)
-        # partial de-escalation is silent; full recovery is announced once
-        w = decide_alert(r.state, _a(LEVEL_WATCH), 10 + 7 * 3600)
-        self.assertIsNone(w.alert)
-        self.assertEqual(w.state.level, LEVEL_WATCH)
-        rec = decide_alert(w.state, _a(LEVEL_SAFE), 10 + 8 * 3600)
-        self.assertEqual(rec.alert, ALERT_RECOVERED)
-        self.assertIsNone(decide_alert(rec.state, _a(LEVEL_SAFE), 10 + 9 * 3600).alert)
+    def test_each_worse_level_is_told_once(self):
+        sent = run_policy([(0, _a(LEVEL_DANGER)), (1, _a(LEVEL_CRITICAL)), (2, _a(LEVEL_LIQUIDATABLE)),
+                           (3, _a(LEVEL_LIQUIDATABLE))])
+        self.assertEqual(sent, [(0, ALERT_ESCALATED), (1, ALERT_ESCALATED), (2, ALERT_ESCALATED)])
 
-    def test_watch_level_has_no_reminders(self):
-        s = decide_alert(AlertState(), _a(LEVEL_WATCH), 0).state
-        self.assertIsNone(decide_alert(s, _a(LEVEL_WATCH), 10 * 86400).alert)
+    def test_going_back_and_forth_is_not_news(self):
+        levels = [LEVEL_DANGER, LEVEL_WATCH, LEVEL_DANGER, LEVEL_WATCH, LEVEL_DANGER]
+        self.assertEqual(run_policy([(h, _a(x)) for h, x in enumerate(levels)]), [(0, ALERT_ESCALATED)])
 
-    def test_unknown_is_announced_once_and_keeps_last_known_level(self):
-        s = decide_alert(AlertState(), _a(LEVEL_DANGER), 0).state
-        u = decide_alert(s, _a(LEVEL_UNKNOWN), 100)
-        self.assertEqual(u.alert, ALERT_DATA_UNAVAILABLE)
-        self.assertEqual(u.state.level, LEVEL_DANGER)
-        self.assertIsNone(decide_alert(u.state, _a(LEVEL_UNKNOWN), 200).alert)
-        # data comes back worse: escalation, not a silent restore
-        self.assertEqual(decide_alert(u.state, _a(LEVEL_CRITICAL), 300).alert, ALERT_ESCALATED)
-        # data comes back unchanged: restored notice
-        self.assertEqual(decide_alert(u.state, _a(LEVEL_DANGER), 300).alert, ALERT_DATA_RESTORED)
-        # data comes back safe: recovered
-        self.assertEqual(decide_alert(u.state, _a(LEVEL_SAFE), 300).alert, ALERT_RECOVERED)
+    def test_halved_distance_is_told_at_the_same_level(self):
+        sent = run_policy([(0, _a(LEVEL_DANGER, 900)), (1, _a(LEVEL_DANGER, 460)), (2, _a(LEVEL_DANGER, 450)),
+                           (3, _a(LEVEL_DANGER, 440))])
+        self.assertEqual(sent, [(0, ALERT_ESCALATED), (2, ALERT_WORSENED)])
 
-    def test_unknown_on_first_reading_then_safe(self):
-        u = decide_alert(AlertState(), _a(LEVEL_UNKNOWN), 0)
-        self.assertEqual(u.alert, ALERT_DATA_UNAVAILABLE)
-        self.assertEqual(decide_alert(u.state, _a(LEVEL_SAFE), 10).alert, ALERT_DATA_RESTORED)
+    def test_one_reminder_a_day(self):
+        sent = run_policy([(h, _a(LEVEL_CRITICAL)) for h in range(50)])
+        self.assertEqual(sent, [(0, ALERT_ESCALATED), (24, ALERT_REMINDER), (48, ALERT_REMINDER)])
+
+    def test_recovery_is_told_once_and_only_after_an_alert(self):
+        self.assertEqual(run_policy([(0, _a(LEVEL_WATCH)), (1, _a(LEVEL_SAFE))]), [])
+        sent = run_policy([(0, _a(LEVEL_DANGER)), (1, _a(LEVEL_WATCH)), (2, _a(LEVEL_SAFE)), (3, _a(LEVEL_SAFE)),
+                           (4, _a(LEVEL_DANGER))])
+        self.assertEqual(sent, [(0, ALERT_ESCALATED), (2, ALERT_RECOVERED), (4, ALERT_ESCALATED)])
+        self.assertEqual(run_policy([(0, _a(LEVEL_DANGER)), (1, _a(LEVEL_NO_DEBT))])[-1], (1, ALERT_RECOVERED))
+
+    def test_short_gap_is_silent_and_long_gap_is_told_once(self):
+        gap = [(h / 4, _a(LEVEL_UNKNOWN)) for h in range(1, 13)]
+        self.assertEqual(run_policy([(0, _a(LEVEL_SAFE))] + gap[:3] + [(1, _a(LEVEL_SAFE))]), [])
+        sent = run_policy([(0, _a(LEVEL_SAFE))] + gap + [(4, _a(LEVEL_SAFE))])
+        self.assertEqual(sent, [(1.25, ALERT_DATA_UNAVAILABLE), (4, ALERT_DATA_RESTORED)])
+
+    def test_a_gap_never_hides_or_resets_what_was_told(self):
+        gap = [(1, _a(LEVEL_UNKNOWN)), (2, _a(LEVEL_UNKNOWN))]
+        start = [(0, _a(LEVEL_DANGER))] + gap
+        self.assertEqual(run_policy(start + [(3, _a(LEVEL_CRITICAL))])[-1], (3, ALERT_ESCALATED))
+        self.assertEqual(run_policy(start + [(3, _a(LEVEL_DANGER))])[-1], (3, ALERT_DATA_RESTORED))
+        self.assertEqual(run_policy(start + [(3, _a(LEVEL_SAFE))])[-1], (3, ALERT_RECOVERED))
+
+    def test_policy_validation(self):
+        for kw in (dict(minimum_level=LEVEL_SAFE), dict(reminder_seconds=0), dict(blind_seconds=-1)):
+            with self.assertRaises(ValueError):
+                AlertPolicy(**kw)
 
     def test_worst_and_percent(self):
         self.assertEqual(worst([LEVEL_SAFE, LEVEL_UNKNOWN, LEVEL_DANGER]), LEVEL_DANGER)

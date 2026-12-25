@@ -21,7 +21,7 @@ Rules that keep alerts honest:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional
 
 SCALE = 10 ** 18
@@ -170,20 +170,37 @@ def assess_health_factor(health_factor: Optional[int], thresholds: Thresholds = 
 # ------------------------------------------------------------------ alert policy
 
 ALERT_ESCALATED = "ESCALATED"
+ALERT_WORSENED = "WORSENED"
 ALERT_REMINDER = "REMINDER"
 ALERT_RECOVERED = "RECOVERED"
 ALERT_DATA_UNAVAILABLE = "DATA_UNAVAILABLE"
 ALERT_DATA_RESTORED = "DATA_RESTORED"
 
-REMINDER_SECONDS = {LEVEL_DANGER: 6 * 3600, LEVEL_CRITICAL: 3600, LEVEL_LIQUIDATABLE: 3600}
+
+@dataclass(frozen=True)
+class AlertPolicy:
+    # Levels below this are visible on request but are not pushed.
+    minimum_level: str = LEVEL_DANGER
+    # Nothing changed: at most one reminder per interval.
+    reminder_seconds: int = 24 * 3600
+    # Short gaps in the data are normal; report only longer ones.
+    blind_seconds: int = 3600
+
+    def __post_init__(self):
+        if self.minimum_level not in (LEVEL_WATCH, LEVEL_DANGER, LEVEL_CRITICAL):
+            raise ValueError("minimum_level must be WATCH, DANGER or CRITICAL")
+        if self.reminder_seconds <= 0 or self.blind_seconds < 0:
+            raise ValueError("intervals must be positive")
 
 
 @dataclass(frozen=True)
 class AlertState:
     """What the user was last told. Persist this per watched position."""
-    level: Optional[str] = None          # last known (non-UNKNOWN) level told to the user
+    level: Optional[str] = None           # worst level told since the last recovery; None: nothing told
+    distance_bps: Optional[int] = None    # smallest distance told since the last recovery
     last_alert_at: Optional[int] = None
-    data_unavailable: bool = False       # user has been told data is unavailable
+    blind_since: Optional[int] = None     # first unknown reading of the current gap
+    blind_told: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,40 +209,49 @@ class Decision:
     state: AlertState
 
 
-def decide_alert(state: AlertState, assessment: Assessment, now: int) -> Decision:
+def decide_alert(state: AlertState, assessment: Assessment, now: int,
+                 policy: AlertPolicy = AlertPolicy()) -> Decision:
     """Decides whether to notify, and returns the state to store.
 
-    * UNKNOWN: tell the user once that monitoring is blind; keep the last known
-      level so a later reading is compared against what they were told.
-    * Escalation: always alert. A first reading at SAFE or NO_DEBT is silent.
-    * Same level at DANGER or worse: remind on a fixed interval.
-    * De-escalation to SAFE or NO_DEBT: one RECOVERED message. Partial
-      de-escalation (CRITICAL -> WATCH) is silent to avoid noise.
+    A message must tell the user something new:
+    * ESCALATED: a worse level than anything told since the last recovery.
+    * WORSENED: same level, but the distance is half of what they were told.
+    * REMINDER: still at or above the minimum level a full interval later.
+    * RECOVERED: once, on return to SAFE or NO_DEBT, only if they were alerted.
+    * DATA_UNAVAILABLE: once, after a gap longer than blind_seconds. Never
+      treated as safe. DATA_RESTORED follows only if the gap was reported.
+    Improving and then returning to a level already told is not news.
     """
     if not assessment.known:
-        if state.data_unavailable:
-            return Decision(None, state)
-        return Decision(ALERT_DATA_UNAVAILABLE, AlertState(state.level, now, True))
+        since = now if state.blind_since is None else state.blind_since
+        tell = not state.blind_told and now - since >= policy.blind_seconds
+        return Decision(ALERT_DATA_UNAVAILABLE if tell else None,
+                        replace(state, blind_since=since, blind_told=state.blind_told or tell))
 
-    level = assessment.level
-    restored = state.data_unavailable
-    previous = state.level
-    if previous is None:
-        alert = ALERT_ESCALATED if SEVERITY[level] > 0 else (ALERT_DATA_RESTORED if restored else None)
-        return Decision(alert, AlertState(level, now if alert else state.last_alert_at, False))
-    if SEVERITY[level] > SEVERITY[previous]:
-        return Decision(ALERT_ESCALATED, AlertState(level, now, False))
-    if SEVERITY[level] < SEVERITY[previous]:
-        if SEVERITY[level] == 0:
-            return Decision(ALERT_RECOVERED, AlertState(level, now, False))
-        return Decision(ALERT_DATA_RESTORED if restored else None,
-                        AlertState(level, now if restored else state.last_alert_at, False))
-    interval = REMINDER_SECONDS.get(level)
-    if interval is not None and (state.last_alert_at is None or now - state.last_alert_at >= interval):
-        return Decision(ALERT_REMINDER, AlertState(level, now, False))
-    if restored:
-        return Decision(ALERT_DATA_RESTORED, AlertState(level, now, False))
-    return Decision(None, AlertState(level, state.last_alert_at, False))
+    was_told_blind = state.blind_told
+    state = replace(state, blind_since=None, blind_told=False)
+    restored = ALERT_DATA_RESTORED if was_told_blind else None
+    level, distance = assessment.level, assessment.distance_bps
+
+    if SEVERITY[level] == 0:
+        if state.level is not None:
+            return Decision(ALERT_RECOVERED, AlertState())
+        return Decision(restored, state)
+    if SEVERITY[level] < SEVERITY[policy.minimum_level]:
+        return Decision(restored, state)
+
+    alert = None
+    if state.level is None or SEVERITY[level] > SEVERITY[state.level]:
+        alert = ALERT_ESCALATED
+    elif distance is not None and state.distance_bps and distance * 2 <= state.distance_bps:
+        alert = ALERT_WORSENED
+    elif state.last_alert_at is None or now - state.last_alert_at >= policy.reminder_seconds:
+        alert = ALERT_REMINDER
+    if alert is None:
+        return Decision(restored, state)
+    told = [d for d in (state.distance_bps, distance) if d is not None]
+    worst_level = level if state.level is None or SEVERITY[level] > SEVERITY[state.level] else state.level
+    return Decision(alert, AlertState(worst_level, min(told) if told else None, now))
 
 
 def price_drop_percent(assessment: Assessment) -> Optional[str]:
