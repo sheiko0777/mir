@@ -22,9 +22,9 @@ The visual delivery includes original vector masters, a 20-page brand book, toke
 
 Phase 2 storage added: the pool monitor persists finalized snapshots in SQLite (`packages/storage`), resumes its window and retry time after a restart, checks the stored tip against the canonical chain every cycle, retains but excludes reorged blocks, and records source health with capped backoff. Stale, missing or reorged evidence is reported unusable, and the recorded sample replays identically. Limits: one RPC source, one monitored window per run, and discovery/research archives remain JSON. Confirmation policy is the `finalized` tag.
 
-Token-risk evidence added: `npm run risk -- <token>` reads bytecode, proxy slots, owner, liquidity custody and a same-block simulated buy and sell at one finalized block. It reports indicators only; it is not connected to LXR qualification, and token age and full holder lists still need an archive or indexed source. See TOKEN-RISK.md.
+Token-risk evidence added: `npm run risk -- <token>` reads bytecode, proxy slots, owner, liquidity custody and a same-block simulated buy and sell at one finalized block. Discovery runs it for every non-reference token and the workspace and agent show the result. It reports indicators only and never qualifies a route; token age and full holder lists still need an archive or indexed source. See TOKEN-RISK.md.
 
-Next practical milestone: read-only protocol router quote comparisons, gas conversion evidence, and feeding token-risk results into discovery reports. Keep synthetic and mock-RPC adapters for offline regression checks. Real opportunity qualification remains blocked pending that evidence.
+Next practical milestone: read-only protocol router quote comparisons and gas conversion evidence. Keep synthetic and mock-RPC adapters for offline regression checks. Real opportunity qualification remains blocked pending that evidence.
 
 Current layout: `apps/web` for the MIR dashboard, `apps/server` for read-only queries and local assets, `apps/monitor` for collection, `packages/lxr` for research math, `packages/adapters` for sources and `packages/paper` for simulation. `packages/storage` holds persistent pool snapshots; paper history is not stored there yet. Do not create empty application frameworks before these responsibilities are needed.
 

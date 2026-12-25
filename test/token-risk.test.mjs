@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { assessTokenRisk, scanBytecode } from '../packages/risk/index.mjs';
-import { collectTokenEvidence, createRiskRpc, PROBE, ROUTERS } from '../packages/adapters/token-risk.mjs';
+import { assessReportTokens, collectTokenEvidence, createRiskRpc, PROBE, ROUTERS } from '../packages/adapters/token-risk.mjs';
 import { VENUES } from '../packages/adapters/uniswap-v2.mjs';
 import { WETH } from '../packages/lxr/costs.mjs';
 
@@ -171,4 +171,18 @@ test('transport permits only the reviewed probe override and reports reverts sep
   const owner = [{ to: TOKEN, data: '0x8da5cb5b' }, probeCall[1]];
   await assert.rejects(answering({ code: 3, message: 'execution reverted' })('eth_call', owner), e => e.reverted === true);
   await assert.rejects(answering({ code: -32000, message: 'header not found' })('eth_call', owner), e => e.reverted === false);
+});
+
+test('report tokens are checked once at the report block, and one failure stays isolated', async () => {
+  const other = `0x${'55'.repeat(20)}`, usdc = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  const report = { blockNumber: 16, blockHash: HASH, discoveries: [{ tokens: [TOKEN, WETH] }, { baseToken: usdc, quoteToken: other }],
+    followUps: [{ tokens: [TOKEN, usdc] }] };
+  const { rpc, calls } = mockRpc({ on: (m, p) => { if (m === 'eth_getCode' && p[0] === other) throw new Error('RPC HTTP 503'); } });
+  const results = await assessReportTokens(rpc, report, { clock: () => NOW });
+  assert.deepEqual(results.map(r => [r.token, r.status]), [[TOKEN, 'assessed'], [other, 'unavailable']]);
+  assert.equal(results[0].blockHash, HASH);
+  assert.equal(results[1].level, undefined);
+  assert.ok(calls.filter(c => c.method === 'eth_getBlockByNumber').every(c => c.params[0] === '0x10'));
+  const moved = await assessReportTokens(rpc, { ...report, blockHash: `0x${'cd'.repeat(32)}` }, { clock: () => NOW });
+  assert.ok(moved.every(r => r.status === 'unavailable'));
 });

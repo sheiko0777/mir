@@ -9,6 +9,8 @@ const QUOTES = new Map([
   ['0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', { label: 'USDC', decimals: 6 }]
 ]);
 export const MAX_CAPTURE_AGE_MS = 30 * 60_000;
+const RISK_LEVELS = ['HIGH', 'ELEVATED', 'INCOMPLETE', 'NO_INDICATORS_FOUND'];
+const CODE = /^[A-Z0-9_]{1,80}$/;
 const integer = n => Number.isSafeInteger(n) && n >= 0;
 function atomic(value) {
   if (typeof value !== 'string' || !/^\d{1,512}$/.test(value)) throw new Error('Invalid numeric report field');
@@ -27,6 +29,30 @@ export async function readJson(file, directory) {
   } finally { await handle.close(); }
 }
 
+function normalizeTokenRisk(report) {
+  const risks = new Map();
+  // Reports saved before this check existed have no field; their tokens stay unchecked.
+  if (report.tokenRisk === undefined) return risks;
+  if (!Array.isArray(report.tokenRisk) || report.tokenRisk.length > 400) throw new Error('Invalid token risk evidence');
+  for (const entry of report.tokenRisk) {
+    if (!ADDRESS.test(entry?.token)) throw new Error('Invalid token risk evidence');
+    const token = entry.token.toLowerCase();
+    if (entry.status === 'unavailable') { risks.set(token, { token, status: 'unavailable', level: null, failed: [], unknown: [] }); continue; }
+    if (entry.status !== 'assessed' || entry.mode !== 'read-only-token-risk' || entry.blockHash !== report.blockHash ||
+        entry.blockNumber !== report.blockNumber || !RISK_LEVELS.includes(entry.level) ||
+        !Array.isArray(entry.checks) || !entry.checks.length || entry.checks.length > 50 ||
+        entry.checks.some(c => !CODE.test(c?.id) || !CODE.test(c.reason) || !['pass', 'fail', 'unknown'].includes(c.status))) {
+      throw new Error('Invalid token risk evidence');
+    }
+    const pick = status => entry.checks.filter(c => c.status === status).map(c => ({ id: c.id, reason: c.reason }));
+    const failed = pick('fail');
+    // The displayed level must agree with the checks behind it.
+    if (failed.length > 0 !== ['HIGH', 'ELEVATED'].includes(entry.level)) throw new Error('Token risk level disagrees with its checks');
+    risks.set(token, { token, status: 'assessed', level: entry.level, failed, unknown: pick('unknown') });
+  }
+  return risks;
+}
+
 export function normalizeDiscovery(report, nowMs = Date.now()) {
   if (!report || report.schemaVersion !== 1 || report.engine !== 'LXR' || report.mode !== 'read-only-new-pools' ||
       !integer(report.blockNumber) || !HASH.test(report.blockHash) || !integer(report.capturedAtMs) ||
@@ -36,6 +62,7 @@ export function normalizeDiscovery(report, nowMs = Date.now()) {
   }
   const ageMs = nowMs - report.capturedAtMs;
   const freshness = ageMs < 0 ? 'invalid-time' : ageMs > MAX_CAPTURE_AGE_MS ? 'stale' : 'recent-capture';
+  const risks = normalizeTokenRisk(report);
   const observations = new Map();
   const unpricedPairs = [];
   for (const entry of [...report.discoveries, ...(report.followUps ?? [])]) {
@@ -48,10 +75,14 @@ export function normalizeDiscovery(report, nowMs = Date.now()) {
     const prices = analysis?.prices ?? [];
     const selected = originalPool ? prices.filter(p => p.pool?.toLowerCase() === originalPool.toLowerCase()) : prices;
     const markets = selected.length ? selected : [{ pool: originalPool, venue: entry.venue }];
-    const reasons = [...new Set([...(analysis?.reasons ?? entry.reasons ?? []), 'TOKEN_CHECKS_UNKNOWN', 'GAS_VALUATION_UNAVAILABLE'])];
+    const tokenRisk = tokens.map(t => risks.get(t.toLowerCase())).filter(Boolean);
+    const level = ['HIGH', 'ELEVATED'].find(l => tokenRisk.some(r => r.level === l));
+    // Some checks are always unresolved, so TOKEN_CHECKS_UNKNOWN stays even after an assessment.
+    const reasons = [...new Set([...(analysis?.reasons ?? entry.reasons ?? []), ...(level ? [`TOKEN_RISK_${level}`] : []),
+      'TOKEN_CHECKS_UNKNOWN', 'GAS_VALUATION_UNAVAILABLE'])];
     if (reasons.some(r => typeof r !== 'string' || !/^[A-Z_]{1,80}$/.test(r))) throw new Error('Invalid report reasons');
     if (!originalPool && !selected.length) {
-      unpricedPairs.push({ tokens: tokens.map(t => t.toLowerCase()), reasons, qualified: false });
+      unpricedPairs.push({ tokens: tokens.map(t => t.toLowerCase()), reasons, tokenRisk, qualified: false });
       continue;
     }
     for (const market of markets) {
@@ -64,7 +95,8 @@ export function normalizeDiscovery(report, nowMs = Date.now()) {
       observations.set(pool, { id: `1:${pool}`, chainId: 1, pool, tokens: tokens.map(t => t.toLowerCase()),
         venue: market.venue, quoteToken: quote ? market.quoteToken.toLowerCase() : null,
         quoteLabel: quote?.label ?? null, quoteDecimals: quote?.decimals ?? null, quoteReserve,
-        spotGapBps, reasons, evidence: reasons.includes('EMPTY_RESERVES') ? 'blocked' : 'unknown',
+        spotGapBps, reasons, tokenRisk,
+        evidence: level === 'HIGH' || reasons.includes('EMPTY_RESERVES') ? 'blocked' : level ? 'review' : 'unknown',
         tokenAge: 'unknown', blockNumber: report.blockNumber, blockHash: report.blockHash,
         capturedAtMs: report.capturedAtMs, freshness, qualified: false, netQuote: null,
         classification: entry.classification === 'NEW_SINCE_CHECKPOINT' ? 'NEW_SINCE_CHECKPOINT' : 'FOLLOW_UP' });

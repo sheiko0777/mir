@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { createGuardedRpc, addressWord, quantity, words, VENUES } from './uniswap-v2.mjs';
 import { WETH } from '../lxr/costs.mjs';
+import { QUOTE_TOKENS } from '../lxr/discovery.mjs';
+import { assessTokenRisk } from '../risk/index.mjs';
 
 const { runtimeBytecode: PROBE_CODE } = JSON.parse(readFileSync(new URL('../risk/trade-probe.json', import.meta.url), 'utf8'));
 // Arbitrary address with no key or deployed code; it exists only inside a simulated call.
@@ -50,11 +52,13 @@ function validateRiskRead(method, params) {
 
 export const createRiskRpc = options => createGuardedRpc(validateRiskRead, options);
 
-export async function collectTokenEvidence(rpc, token, { nowMs = Date.now() } = {}) {
+// With `block`, evidence is read at that exact block instead of the current finalized one.
+export async function collectTokenEvidence(rpc, token, { nowMs = Date.now(), block = null } = {}) {
   if (!address.test(token) || token === WETH || BURN.includes(token)) throw new Error('Use a lowercase token address other than WETH');
   if (await rpc('eth_chainId') !== '0x1') throw new Error('Expected Ethereum mainnet');
-  const header = await rpc('eth_getBlockByNumber', ['finalized', false]);
+  const header = await rpc('eth_getBlockByNumber', [block ? hex(block.number) : 'finalized', false]);
   if (!/^0x[0-9a-f]{64}$/.test(header?.hash)) throw new Error('Finalized block unavailable');
+  if (block && header.hash !== block.hash) throw new Error('Requested block is no longer canonical');
   const observedAtMs = quantity(header.timestamp) * 1000;
   if (nowMs < observedAtMs || nowMs - observedAtMs > 30 * 60_000) throw new Error('Finalized block timestamp is stale or in the future');
   const pin = { blockHash: header.hash, requireCanonical: true };
@@ -135,4 +139,24 @@ export async function collectTokenEvidence(rpc, token, { nowMs = Date.now() } = 
   if (confirmed?.hash !== header.hash) throw new Error('Canonical block changed during collection');
   return { token, blockNumber: quantity(header.number), blockHash: header.hash, observedAtMs, capturedAtMs: nowMs,
     code, proxy, implementationCode, owner, totalSupply, selfBalance, pools, simulation };
+}
+
+// Checks every non-reference token in a discovery report at the report's own block.
+export async function assessReportTokens(rpc, report, { clock = Date.now, concurrency = 3 } = {}) {
+  const block = { number: report.blockNumber, hash: report.blockHash };
+  const reference = new Set(QUOTE_TOKENS.map(q => q.address));
+  const tokens = [...new Set([...report.discoveries, ...report.followUps]
+    .flatMap(entry => entry.tokens ?? [entry.baseToken, entry.quoteToken]))].filter(token => !reference.has(token));
+  const results = new Array(tokens.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < tokens.length) {
+      const index = next++, token = tokens[index];
+      try { results[index] = { status: 'assessed', ...assessTokenRisk(await collectTokenEvidence(rpc, token, { nowMs: clock(), block })) }; }
+      // One unreadable token must not discard the scan, and must not look checked either.
+      catch { results[index] = { status: 'unavailable', token, reason: 'RISK_READ_FAILED' }; }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, worker));
+  return results;
 }

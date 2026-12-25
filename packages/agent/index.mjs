@@ -94,6 +94,7 @@ export function planAgentCycle(view, state = emptyAgentState(), { nowMs = Date.n
       if (sizing.costAvailable) reasons.splice(reasons.indexOf('GAS_VALUATION_UNAVAILABLE'), 1);
       reasons.push(...sizing.reasons, 'SCENARIO_IS_NOT_ACTUAL_NET');
     }
+    if (pair.reasons.has('TOKEN_RISK_HIGH')) { tasks = ['REVIEW_TOKEN_RISK']; score = 0; }
     const decision = { pair: pair.pair, tokens: pair.tokens, pools: [...pair.pools].sort(),
       spotGapBps: pair.gapBps, priority: score, tasks, reasons: [...new Set(reasons)].sort(), qualified: false,
       ...(sizing ? { sizing } : {}),
