@@ -1,5 +1,6 @@
 import { QUOTE_TOKENS, analyzeDiscoveredPair } from './discovery.mjs';
 import { compareSizes } from './sizing.mjs';
+import { GAS_ASSUMPTIONS } from './costs.mjs';
 
 // Research only: retain unsuccessful pairs and never treat unknown costs as zero.
 export function searchDiscoveredMarket(snapshot, nowMs = Date.now()) {
@@ -15,6 +16,21 @@ export function searchDiscoveredMarket(snapshot, nowMs = Date.now()) {
   });
   const inputsQuote = [1n, 2n, 4n, 8n, 16n, 32n, 64n, 128n].map(n => quote.input * n / 8n);
   const sizing = compareSizes({ ...snapshot, pools }, { inputsQuote,
-    gasUnits: 300000n, priorityFeeWei: 1000000000n, bufferBps: 50 }, nowMs);
+    ...GAS_ASSUMPTIONS, fxPool: snapshot.gasPool ?? null, bufferBps: 50 }, nowMs);
   return { discovery, sizing, status: sizing.status };
+}
+
+// The part of a sized search a saved discovery report keeps: one modeled result, in quote-token units.
+export function summarizeScenario(sizing) {
+  if (!sizing) return null;
+  const { costScenario: cost, bestScenario: best } = sizing;
+  return { status: !cost.available ? 'cost-unknown' : best ? 'costed' : 'no-size-fits',
+    quoteToken: sizing.quoteToken, gasQuote: cost.gasQuote, gasNativeWei: cost.gasNativeWei,
+    gasUnits: cost.assumptions.gasUnits, priorityFeeWei: cost.assumptions.priorityFeeWei,
+    baseFeePerGasWei: cost.baseFeePerGasWei ?? null, conversionPool: cost.conversion?.pool ?? null,
+    bufferBps: sizing.policy.bufferBps, inputQuote: best?.inputQuote ?? null,
+    grossQuote: best?.grossAfterPoolFeesQuote ?? null, bufferQuote: best?.bufferQuoteScenario ?? null,
+    netQuote: best?.scenarioNetQuote ?? null, buyVenue: best?.buyVenue ?? null, sellVenue: best?.sellVenue ?? null,
+    reasons: [...cost.reasons, ...(cost.available && !best ? ['NO_TESTED_SIZE_FITS'] : []),
+      ...(best && best.scenarioNetQuote <= 0n ? ['SCENARIO_NET_BELOW_THRESHOLD'] : [])] };
 }

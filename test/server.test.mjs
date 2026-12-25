@@ -104,3 +104,32 @@ test('saved token risk drives evidence state and agent triage without qualifying
     assert.throws(() => view({ ...risk('HIGH', 'fail'), ...change }), /oken risk/);
   }
 });
+
+test('net scenarios are shown only when their arithmetic and units agree, and never become actual net', () => {
+  const second = `0x${'4'.repeat(40)}`;
+  const scenario = { status: 'costed', quoteToken: weth, gasUnits: '300000', priorityFeeWei: '1000000000', bufferBps: 50,
+    gasQuote: '600', inputQuote: '10000', grossQuote: '1000', bufferQuote: '50', netQuote: '350',
+    buyVenue: 'uniswap-v2', sellVenue: 'sushiswap-v2', reasons: ['GAS_UNITS_ASSUMED'] };
+  const view = value => { const r = report(), a = r.discoveries[0].analysis;
+    a.prices.push({ ...a.prices[0], pool: second, venue: 'sushiswap-v2' }); a.netScenario = value; return normalizeDiscovery(r, 100_001); };
+  const plan = value => planAgentCycle(view(value), undefined, { nowMs: 100_001 }).report.decisions[0];
+  const [shown] = view(scenario).observations;
+  assert.equal(shown.scenario.netQuote, '350');
+  assert.equal(shown.scenario.quoteLabel, 'WETH');
+  assert.equal(shown.netQuote, null); assert.equal(shown.qualified, false);
+  assert.ok(!shown.reasons.includes('GAS_VALUATION_UNAVAILABLE'));
+  assert.ok(plan(scenario).tasks.includes('VALIDATE_GAS_ASSUMPTIONS'));
+  assert.ok(!plan(scenario).reasons.includes('GAS_VALUATION_UNAVAILABLE'));
+  const loss = plan({ ...scenario, grossQuote: '-1000', netQuote: '-1650', reasons: ['GAS_UNITS_ASSUMED', 'SCENARIO_NET_BELOW_THRESHOLD'] });
+  assert.equal(loss.priority, 0); assert.ok(loss.tasks.includes('REVIEW_COST_ASSUMPTIONS'));
+  const empty = { inputQuote: null, grossQuote: null, bufferQuote: null, netQuote: null, buyVenue: null, sellVenue: null };
+  const unfit = plan({ ...scenario, ...empty, status: 'no-size-fits', reasons: ['GAS_UNITS_ASSUMED', 'NO_TESTED_SIZE_FITS'] });
+  assert.equal(unfit.priority, 0); assert.ok(unfit.tasks.includes('REVIEW_SIZE_CONSTRAINTS'));
+  const unknown = { ...scenario, ...empty, status: 'cost-unknown', gasQuote: null, reasons: ['GAS_UNITS_ASSUMED', 'NATIVE_QUOTE_CONVERSION_UNAVAILABLE'] };
+  assert.ok(view(unknown).observations[0].reasons.includes('GAS_VALUATION_UNAVAILABLE'));
+  assert.ok(plan(unknown).tasks.includes('VALUE_GAS'));
+  for (const change of [{ netQuote: '351' }, { gasQuote: null }, { gasQuote: '-1' }, { status: 'profit' }, { buyVenue: 'x' },
+    { quoteToken: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' }, { status: 'no-size-fits' }, { reasons: ['bad reason'] }]) {
+    assert.throws(() => view({ ...scenario, ...change }), /net scenario/);
+  }
+});

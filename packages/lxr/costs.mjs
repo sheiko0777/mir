@@ -7,6 +7,15 @@ export const ceilDiv = (n, d) => {
   return (n + d - 1n) / d;
 };
 
+// Default research assumptions; neither value is measured from a transaction.
+export const GAS_ASSUMPTIONS = Object.freeze({ gasUnits: 300000n, priorityFeeWei: 1000000000n });
+
+// The deepest pool is hardest to skew, so it prices gas when several venues list the pair.
+export function deepestWethPool(pools) {
+  const depth = p => p.baseToken === WETH ? p.baseReserve : p.quoteToken === WETH ? p.quoteReserve : 0n;
+  return pools.reduce((best, p) => depth(p) > (best ? depth(best) : 0n) ? p : best, null);
+}
+
 // A historical fee scenario, not a transaction estimate, fee quote or execution guarantee.
 export function gasScenario(snapshot, { quoteToken, quoteDecimals, gasUnits = null, priorityFeeWei = null,
   baseFeeFactorBps = 10000, fxPool = null } = {}) {

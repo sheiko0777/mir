@@ -1,5 +1,7 @@
 import { VENUES, factoryPairCount, collectPoolWindow, collectPairMarkets } from './uniswap-v2.mjs';
 import { analyzeDiscoveredPair, QUOTE_TOKENS } from '../lxr/discovery.mjs';
+import { searchDiscoveredMarket, summarizeScenario } from '../lxr/discovery-search.mjs';
+import { WETH, deepestWethPool } from '../lxr/costs.mjs';
 
 const hashPattern = /^0x[0-9a-f]{64}$/i;
 const quantity = value => {
@@ -8,6 +10,12 @@ const quantity = value => {
   if (!Number.isSafeInteger(number)) throw new Error('Block number too large');
   return number;
 };
+
+// Gas is paid in ETH; a pair priced in another token needs a WETH pool from the same block to value it.
+export async function collectGasPool(rpc, quoteToken, header, nowMs) {
+  const tokens = [WETH, quoteToken].sort();
+  return deepestWethPool((await collectPairMarkets(rpc, tokens, header, nowMs)).pools);
+}
 
 export async function scanNewPools(rpc, { state = null, limit = 2, minGapBps = 100, nowMs = Date.now() } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 10 || !Number.isSafeInteger(nowMs) || nowMs < 0 ||
@@ -51,12 +59,21 @@ export async function scanNewPools(rpc, { state = null, limit = 2, minGapBps = 1
     const key = tokens.join(':');
     if (!pending.has(key)) pending.set(key, { tokens, firstObservedBlock: blockNumber });
   };
+  const gasPools = new Map();
   const inspect = async tokens => {
     const key = tokens.join(':');
     if (!analyzed.has(key)) {
       const markets = await collectPairMarkets(rpc, tokens, header, nowMs);
       marketSnapshots.set(key, markets);
-      analyzed.set(key, analyzeDiscoveredPair(markets, { minGapBps, nowMs }));
+      const analysis = analyzeDiscoveredPair(markets, { minGapBps, nowMs });
+      if (analysis.quoteToken && analysis.poolCount > 1) {
+        if (analysis.quoteToken !== WETH) {
+          if (!gasPools.has(analysis.quoteToken)) gasPools.set(analysis.quoteToken, await collectGasPool(rpc, analysis.quoteToken, header, nowMs));
+          markets.gasPool = gasPools.get(analysis.quoteToken);
+        }
+        analysis.netScenario = summarizeScenario(searchDiscoveredMarket(markets, nowMs).sizing);
+      }
+      analyzed.set(key, analysis);
     }
     const analysis = analyzed.get(key);
     if (analysis.poolCount < 2) queue(tokens);
