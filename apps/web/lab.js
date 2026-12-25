@@ -13,6 +13,7 @@ const SUMMARY_LABELS = { positions: 'المراكز', ready: 'جاهزة بلا 
   danger: 'خطر', watch: 'مراقبة', unknown: 'مجهولة',
   liquidations: 'تصفيات مختبرة', alertedInTimeShare: 'سبقها تنبيه بساعة', gatePassed: 'اجتازت البوابة', controls: 'عينة ضابطة',
   controlDangerShare: 'تنبيه خطر بلا تصفية', tokens: 'توكنات', highRisk: 'خطر مرتفع', bad: 'توكنات مصيدة في العينة',
+  users: 'مستخدمون', watches: 'عناوين تحت المراقبة', sent: 'رسائل أُرسلت', sendFailures: 'فشل إرسال', readFailures: 'فشل قراءة',
   detectionRate: 'نسبة الكشف', falseAlarmRate: 'إنذار خاطئ' };
 const LEVEL_LABELS = { NO_DEBT: 'بلا دين', SAFE: 'آمن', WATCH: 'مراقبة', DANGER: 'خطر', CRITICAL: 'حرج',
   LIQUIDATABLE: 'قابل للتصفية', UNKNOWN: 'مجهول' };

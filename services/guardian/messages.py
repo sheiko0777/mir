@@ -54,6 +54,87 @@ TEXT = {
 }
 
 
+REPLIES = {
+    "ar": {
+        "help": ("حارس المراكز يراقب مركزك في Aave V3 على Ethereum وينبهك عند الاقتراب من التصفية.\n\n"
+                 "/watch 0x… لبدء مراقبة عنوان\n/list لعرض الحالة الآن\n/unwatch 0x… لإيقاف المراقبة\n"
+                 "/level danger أو critical أو watch لاختيار بداية التنبيه\n/lang ar أو en أو both للغة\n"
+                 "/delete لحذف كل بياناتك\n\n"
+                 "نحفظ رقم المحادثة والعناوين والإعدادات فقط. لا نطلب أبدًا مفتاحًا خاصًا أو عبارة استرداد.\n"
+                 "التنبيه معلومة وليس نصيحة مالية، ولا يوجد ضمان بأنه يسبق التصفية."),
+        "bad_address": "اكتب عنوان محفظة صحيحًا بعد الأمر، مثل: /watch 0x1234…",
+        "secret": ("لا ترسل مفتاحًا خاصًا أو عبارة استرداد لأي أحد. إذا كان ما أرسلته مفتاحًا حقيقيًا، "
+                   "فاحذف الرسالة وانقل أموالك إلى محفظة جديدة. البوت لم يحفظه."),
+        "limit": "وصلت للحد الأقصى: {n} عناوين لكل محادثة.",
+        "full": "البوت في مرحلة تجريبية ووصل لحده الأقصى. جرّب لاحقًا.",
+        "watching": "بدأت المراقبة.", "stopped": "توقفت المراقبة.", "not_watched": "هذا العنوان ليس في قائمتك.",
+        "empty": "لا توجد عناوين تحت المراقبة. ابدأ بـ /watch 0x…",
+        "level_set": "التنبيه يبدأ الآن من مستوى: {level}.", "level_usage": "اكتب: /level danger أو critical أو watch",
+        "lang_set": "تم حفظ اللغة.", "lang_usage": "اكتب: /lang ar أو en أو both",
+        "deleted": "حُذفت كل بياناتك من البوت وتوقفت المراقبة.",
+        "unknown": "أمر غير معروف. اكتب /help", "slow": "طلبات كثيرة. انتظر دقيقة ثم حاول.",
+        "outside": "خارج نطاق التنبيه", "no_read": "تعذّرت القراءة الآن. الحالة غير معروفة.",
+    },
+    "en": {
+        "help": ("Position Guardian watches your Aave V3 position on Ethereum and alerts you when it gets close to "
+                 "liquidation.\n\n/watch 0x… start watching an address\n/list show the state now\n"
+                 "/unwatch 0x… stop watching\n/level danger, critical or watch: where alerts start\n"
+                 "/lang ar, en or both\n/delete remove all your data\n\n"
+                 "We store only the chat ID, the addresses and your settings. We never ask for a private key or "
+                 "recovery phrase.\nAlerts are information, not financial advice, and are not guaranteed to arrive "
+                 "before a liquidation."),
+        "bad_address": "Send a valid wallet address after the command, for example: /watch 0x1234…",
+        "secret": ("Never send a private key or recovery phrase to anyone. If that was a real one, delete the message "
+                   "and move your funds to a new wallet. The bot did not store it."),
+        "limit": "You have reached the limit of {n} addresses per chat.",
+        "full": "The bot is in a trial and has reached its limit. Please try later.",
+        "watching": "Watching started.", "stopped": "Watching stopped.", "not_watched": "That address is not on your list.",
+        "empty": "No addresses are being watched. Start with /watch 0x…",
+        "level_set": "Alerts now start at: {level}.", "level_usage": "Send: /level danger, critical or watch",
+        "lang_set": "Language saved.", "lang_usage": "Send: /lang ar, en or both",
+        "deleted": "All your data has been removed from the bot and watching has stopped.",
+        "unknown": "Unknown command. Send /help", "slow": "Too many requests. Wait a minute and try again.",
+        "outside": "outside the alert range", "no_read": "It cannot be read right now. The state is unknown.",
+    },
+}
+
+
+def languages_for(setting: str) -> tuple:
+    return LANGUAGES if setting == "both" else (setting,)
+
+
+def reply(key: str, setting: str, **values) -> str:
+    return "\n\n".join(REPLIES[lang][key].format(**values) for lang in languages_for(setting))
+
+
+def level_reply(level: str, setting: str) -> str:
+    return "\n\n".join(REPLIES[lang]["level_set"].format(level=LEVEL_NAMES[lang][level]) for lang in languages_for(setting))
+
+
+def render_status(assessment: Assessment, protocol: str, owner: str, observed_at: Optional[int], setting: str) -> str:
+    """The state of one position on request. States a distance, never that it is safe."""
+    blocks = []
+    for lang in languages_for(setting):
+        t, r = TEXT[lang], REPLIES[lang]
+        lines = [f"{t['position']}: {protocol} {short_address(owner)}"]
+        if not assessment.known:
+            lines.append(r["no_read"])
+        elif assessment.level == LEVEL_NO_DEBT:
+            lines.append(t["no_debt"])
+        else:
+            lines.append(f"{t['level']}: {LEVEL_NAMES[lang].get(assessment.level, r['outside'])}")
+            lines.append(t["now"] if assessment.level == LEVEL_LIQUIDATABLE
+                         else t["drop"].format(drop=price_drop_percent(assessment)))
+        if observed_at is not None:
+            lines.append(f"{t['read']}: {_stamp(observed_at)}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def _stamp(observed_at: int) -> str:
+    return datetime.fromtimestamp(observed_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
 def short_address(address: str) -> str:
     return f"{address[:6]}…{address[-4:]}" if re.fullmatch(r"0x[0-9a-fA-F]{40}", address) else address
 
@@ -76,8 +157,7 @@ def render(alert: str, assessment: Assessment, protocol: str, owner: str,
         elif assessment.distance_bps is not None:
             lines.append(t["drop"].format(drop=price_drop_percent(assessment)))
     if observed_at is not None:
-        stamp = datetime.fromtimestamp(observed_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        lines.append(f"{t['read']}: {stamp}")
+        lines.append(f"{t['read']}: {_stamp(observed_at)}")
     lines.append(t["note"])
     return "\n".join(lines)
 
