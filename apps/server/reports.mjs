@@ -29,6 +29,31 @@ export async function readJson(file, directory) {
   } finally { await handle.close(); }
 }
 
+function normalizeScenario(scenario, prices) {
+  // Absent in older reports and for pairs without two priced venues.
+  if (scenario == null) return null;
+  const units = v => typeof v === 'string' && /^\d{1,78}$/.test(v);
+  const signed = v => typeof v === 'string' && /^-?\d{1,78}$/.test(v);
+  const { status, gasQuote, inputQuote, grossQuote, bufferQuote, netQuote } = scenario;
+  const quoteToken = scenario.quoteToken?.toLowerCase();
+  const venues = [scenario.buyVenue, scenario.sellVenue];
+  const costed = status === 'costed';
+  if (!['costed', 'no-size-fits', 'cost-unknown'].includes(status) || !QUOTES.has(quoteToken) ||
+      prices.length < 2 || prices.some(p => p.quoteToken?.toLowerCase() !== quoteToken) ||
+      !units(scenario.gasUnits) || !units(scenario.priorityFeeWei) || !integer(scenario.bufferBps) ||
+      (status === 'cost-unknown' ? gasQuote !== null : !units(gasQuote)) ||
+      !Array.isArray(scenario.reasons) || scenario.reasons.some(r => !CODE.test(r)) ||
+      (costed ? !units(inputQuote) || !signed(grossQuote) || !units(bufferQuote) || !signed(netQuote) ||
+          venues.some(v => !['uniswap-v2', 'sushiswap-v2'].includes(v)) ||
+          // The displayed net must follow from the displayed costs.
+          BigInt(netQuote) !== BigInt(grossQuote) - BigInt(gasQuote) - BigInt(bufferQuote) :
+        [inputQuote, grossQuote, bufferQuote, netQuote].some(v => v !== null))) throw new Error('Invalid net scenario');
+  const { label, decimals } = QUOTES.get(quoteToken);
+  return { status, quoteLabel: label, quoteDecimals: decimals, gasUnits: scenario.gasUnits, priorityFeeWei: scenario.priorityFeeWei,
+    bufferBps: scenario.bufferBps, gasQuote, inputQuote, grossQuote, bufferQuote, netQuote,
+    buyVenue: scenario.buyVenue, sellVenue: scenario.sellVenue, reasons: scenario.reasons };
+}
+
 function normalizeTokenRisk(report) {
   const risks = new Map();
   // Reports saved before this check existed have no field; their tokens stay unchecked.
@@ -73,13 +98,14 @@ export function normalizeDiscovery(report, nowMs = Date.now()) {
     if (analysis && (!Array.isArray(analysis.prices) || analysis.prices.length > 10)) throw new Error('Invalid market analysis');
     const originalPool = entry.pool ?? entry.address;
     const prices = analysis?.prices ?? [];
+    const scenario = normalizeScenario(analysis?.netScenario, prices);
     const selected = originalPool ? prices.filter(p => p.pool?.toLowerCase() === originalPool.toLowerCase()) : prices;
     const markets = selected.length ? selected : [{ pool: originalPool, venue: entry.venue }];
     const tokenRisk = tokens.map(t => risks.get(t.toLowerCase())).filter(Boolean);
     const level = ['HIGH', 'ELEVATED'].find(l => tokenRisk.some(r => r.level === l));
     // Some checks are always unresolved, so TOKEN_CHECKS_UNKNOWN stays even after an assessment.
     const reasons = [...new Set([...(analysis?.reasons ?? entry.reasons ?? []), ...(level ? [`TOKEN_RISK_${level}`] : []),
-      'TOKEN_CHECKS_UNKNOWN', 'GAS_VALUATION_UNAVAILABLE'])];
+      ...(scenario?.reasons ?? []), 'TOKEN_CHECKS_UNKNOWN', ...(scenario?.gasQuote ? [] : ['GAS_VALUATION_UNAVAILABLE'])])];
     if (reasons.some(r => typeof r !== 'string' || !/^[A-Z_]{1,80}$/.test(r))) throw new Error('Invalid report reasons');
     if (!originalPool && !selected.length) {
       unpricedPairs.push({ tokens: tokens.map(t => t.toLowerCase()), reasons, tokenRisk, qualified: false });
@@ -95,7 +121,7 @@ export function normalizeDiscovery(report, nowMs = Date.now()) {
       observations.set(pool, { id: `1:${pool}`, chainId: 1, pool, tokens: tokens.map(t => t.toLowerCase()),
         venue: market.venue, quoteToken: quote ? market.quoteToken.toLowerCase() : null,
         quoteLabel: quote?.label ?? null, quoteDecimals: quote?.decimals ?? null, quoteReserve,
-        spotGapBps, reasons, tokenRisk,
+        spotGapBps, reasons, tokenRisk, scenario,
         evidence: level === 'HIGH' || reasons.includes('EMPTY_RESERVES') ? 'blocked' : level ? 'review' : 'unknown',
         tokenAge: 'unknown', blockNumber: report.blockNumber, blockHash: report.blockHash,
         capturedAtMs: report.capturedAtMs, freshness, qualified: false, netQuote: null,

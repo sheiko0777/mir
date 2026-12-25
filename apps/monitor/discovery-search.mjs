@@ -31,7 +31,7 @@ try {
     limitations: ['Ethereum Uniswap V2 and Sushi V2 only; recent factory entries are not verified new tokens.',
       'One-shot bounded sample, not a complete market search or continuous monitor.',
       'Gas and buffer are assumptions; unknown token behavior and execution costs prevent qualification.',
-      'USDC gas valuation remains unknown without a pinned conversion pool.'] };
+      'USDC gas is valued at the same-block WETH/USDC reserve ratio; it stays unknown if no such pool exists.'] };
   const directory = resolve('data/discovery-search');
   await mkdir(directory, { recursive: true });
   const file = resolve(directory, `${scan.report.blockNumber}-${Date.now()}-${process.pid}.json`);

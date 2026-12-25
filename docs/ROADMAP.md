@@ -24,7 +24,9 @@ Phase 2 storage added: the pool monitor persists finalized snapshots in SQLite (
 
 Token-risk evidence added: `npm run risk -- <token>` reads bytecode, proxy slots, owner, liquidity custody and a same-block simulated buy and sell at one finalized block. Discovery runs it for every non-reference token and the workspace and agent show the result. It reports indicators only and never qualifies a route; token age and full holder lists still need an archive or indexed source. See TOKEN-RISK.md.
 
-Next practical milestone: read-only protocol router quote comparisons and gas conversion evidence. Keep synthetic and mock-RPC adapters for offline regression checks. Real opportunity qualification remains blocked pending that evidence.
+Gas valuation added: discovery reports carry a scenario net for each two-venue pair, in the pair's own quote token, with USDC pairs converted through a same-block WETH/USDC pool. The workspace and agent use it, and gaps consumed by costs lose priority. Gas units and the priority fee remain assumptions. See NEW-POOLS.md and SIZING.md.
+
+Next practical milestone: read-only protocol router quote comparisons and measured gas units. Keep synthetic and mock-RPC adapters for offline regression checks. Real opportunity qualification remains blocked pending that evidence.
 
 Current layout: `apps/web` for the MIR dashboard, `apps/server` for read-only queries and local assets, `apps/monitor` for collection, `packages/lxr` for research math, `packages/adapters` for sources and `packages/paper` for simulation. `packages/storage` holds persistent pool snapshots; paper history is not stored there yet. Do not create empty application frameworks before these responsibilities are needed.
 
