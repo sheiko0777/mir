@@ -15,7 +15,8 @@ contract RouteGasProbe {
     {
         (bool ok,) = quote.call(abi.encodeWithSignature("transfer(address,uint256)", buy, amountIn));
         if (!ok) return (1, 0);
-        // The first pair pays the second directly, so a token that taxes transfers fails the second swap.
+        // The first pair pays the second directly. A token that delivers less than baseOut fails the second swap,
+        // unless that pair already holds a surplus covering the difference, so success does not prove an untaxed token.
         if (!swap(buy, baseOut, baseIsToken0, sell)) return (2, 0);
         uint256 start = IBalance(quote).balanceOf(address(this));
         if (!swap(sell, quoteOut, !baseIsToken0, address(this))) return (3, 0);

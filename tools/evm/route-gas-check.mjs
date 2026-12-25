@@ -18,7 +18,7 @@ for (const quote of [weth, usdc]) {
   const measured = await measureRouteGas(gasRpc, route, market);
   assert.equal(measured.status, 'measured');
   assert.ok(measured.gasUnits > 100000n && measured.gasUnits < 300000n, `${measured.gasUnits}`);
-  // Asking either pool for more than it owes must fail, as it would for a token that taxes transfers.
+  // Asking either pool for more than it owes must fail, as when a token delivers less than was sent.
   assert.equal((await measureRouteGas(gasRpc, { ...route, baseOut: baseOut * 2n }, market)).stage, 2);
   assert.equal((await measureRouteGas(gasRpc, { ...route, outputQuote: outputQuote * 2n }, market)).stage, 3);
   console.log(JSON.stringify({ pair: `DAI/${quote === weth ? 'WETH' : 'USDC'}`, gasUnits: measured.gasUnits.toString() }));
