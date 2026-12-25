@@ -1,5 +1,6 @@
 """Tests for the Guardian bot with a fake Telegram and a fake chain."""
 
+import contextlib
 import io
 import json
 import os
@@ -10,7 +11,7 @@ import urllib.error
 
 from services.common.report import validate_report
 from services.common.rpc import RpcError, RpcUnavailable
-from services.guardian import aave
+from services.guardian import aave, messages
 from services.guardian.bot import COMMANDS_PER_MINUTE, MAX_PER_CHAT, Bot, looks_like_secret
 from services.guardian.risk import SCALE
 from services.guardian.store import Store
@@ -36,8 +37,26 @@ class FakeTelegram:
 
 
 class FakeChain:
-    def __init__(self, now=1_000_000):
+    """One block every 12 seconds of `now`."""
+
+    def __init__(self, now=1_200_000):
         self.now, self.accounts, self.down, self.chain_id = now, {}, False, 1
+        self.events, self.log_limit, self.log_error, self.ranges = [], 10_000, None, []
+
+    def liquidate(self, owner, health_factor=NO_DEBT_HF, tx="0x" + "7e" * 32):
+        self.events.append((self.now // 12, owner, tx))
+        self.accounts[owner] = health_factor
+
+    def logs(self, query):
+        first, last = int(query["fromBlock"], 16), int(query["toBlock"], 16)
+        self.ranges.append((first, last))
+        if self.log_error:
+            raise self.log_error
+        if last - first + 1 > self.log_limit:
+            raise RpcUnavailable("HTTP 400", 400)
+        return [{"blockNumber": hex(b), "logIndex": hex(i), "transactionHash": tx,
+                 "topics": [aave.TOPIC_LIQUIDATION, "0x" + "0" * 64, "0x" + "0" * 64, "0x" + "0" * 24 + owner[2:].upper()]}
+                for i, (b, owner, tx) in enumerate(self.events) if first <= b <= last]
 
     def require_chain(self, chain_id):
         if self.down or self.chain_id != chain_id:
@@ -46,7 +65,9 @@ class FakeChain:
     def call(self, method, params):
         if self.down:
             raise RpcUnavailable("HTTP 503")
-        return {"number": "0x10", "timestamp": hex(self.now)}
+        if method == "eth_getLogs":
+            return self.logs(params[0])
+        return {"number": hex(self.now // 12), "timestamp": hex(self.now)}
 
     def batch(self, calls):
         out = []
@@ -181,6 +202,60 @@ class TestAlerts(BotCase):
         self.telegram.error = None
         self.assertEqual(len(self.tick()), 1)
 
+    def test_a_slow_down_request_is_obeyed_within_the_same_check(self):
+        self.say(f"/watch {A}")
+        self.hf(A, 1.05)
+        real, tries = self.telegram.send, []
+
+        def busy_once(*args):
+            tries.append(1)
+            if len(tries) == 1:
+                raise TelegramError("Too Many Requests", 429, 2)
+            real(*args)
+        self.telegram.send = busy_once
+        self.assertEqual(len(self.tick()), 1)
+        self.assertEqual(self.slept, [2])
+
+    def test_unreachable_telegram_ends_the_round_early_and_nothing_is_lost(self):
+        for chat in range(1, 21):
+            self.say(f"/watch {A}", chat=chat)
+        self.hf(A, 1.05)
+        real, tries = self.telegram.send, []
+
+        def down(*_):
+            tries.append(1)
+            raise TelegramError("TimeoutError")
+        self.telegram.send = down
+        self.tick()
+        self.assertEqual(len(tries), 3)
+        self.telegram.send = real
+        self.assertEqual(len(self.tick()), 20)
+
+    def test_messages_refused_for_their_content_do_not_silence_the_others(self):
+        for chat in range(1, 11):
+            self.say(f"/watch {A}", chat=chat)
+        self.hf(A, 1.05)
+        real = self.telegram.send
+
+        def picky(chat_id, text):
+            if chat_id <= 5:
+                raise TelegramError("Bad Request: something", 400)
+            real(chat_id, text)
+        self.telegram.send = picky
+        self.assertEqual([c for c, _ in self.tick()], [6, 7, 8, 9, 10])
+
+    def test_one_failing_watch_does_not_silence_the_others(self):
+        self.say(f"/watch {A}", chat=1)
+        self.say(f"/watch {B}", chat=2)
+        self.hf(A, 1.05)
+        self.hf(B, 1.05)
+        real = messages.render
+        messages.render = lambda alert, a, protocol, owner, *rest: 1 / 0 if owner == A else real(alert, a, protocol, owner, *rest)
+        self.addCleanup(setattr, messages, "render", real)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual([c for c, _ in self.tick()], [2])
+        self.assertEqual(err.getvalue(), "one watch failed: ZeroDivisionError\n")
+
     def test_blocked_bot_deletes_the_chat(self):
         self.say(f"/watch {A}")
         self.say(f"/watch {B}")
@@ -198,6 +273,7 @@ class TestAlerts(BotCase):
         sent = [m for _ in range(20) for m in self.tick()]
         self.assertEqual(len(sent), 1)
         self.assertIn("cannot read your position", sent[0][1])
+        self.assertNotIn("interrupted", sent[0][1])  # the bot was running; only the chain was unreachable
         self.chain.down = False
         self.assertIn("can read your position again", self.tick()[0][1])
 
@@ -223,7 +299,164 @@ class TestAlerts(BotCase):
         self.assertIn("0xbbbb…bbbb", sent[0][1])
 
 
+class TestLiquidations(BotCase):
+    def watch(self, owner=A, chat=7, health_factor=1.02):
+        self.hf(owner, health_factor)
+        self.say(f"/watch {owner}", chat=chat)
+        self.tick()
+
+    def test_a_full_liquidation_is_reported_and_not_as_good_news(self):
+        self.watch()
+        self.tick()
+        self.chain.now += 60
+        self.chain.liquidate(A)
+        sent = self.tick()
+        self.assertEqual(len(sent), 1)
+        self.assertIn("was liquidated", sent[0][1])
+        self.assertIn("تمت تصفية", sent[0][1])
+        self.assertIn("https://etherscan.io/tx/0x7e7e", sent[0][1])
+        self.assertNotIn("out of the alert range", sent[0][1])
+        self.assertEqual(self.tick(), [])
+
+    def test_a_partial_liquidation_is_followed_by_the_current_danger(self):
+        self.watch()
+        self.tick()
+        self.chain.now += 60
+        self.chain.liquidate(A, health_factor=1.05 * SCALE // 1)
+        self.chain.accounts[A] = 1050 * SCALE // 1000
+        first, second = self.tick()
+        self.assertIn("was liquidated", first[1])
+        self.assertIn("Level: danger", second[1])
+
+    def test_several_liquidations_make_one_message_per_user(self):
+        self.watch(chat=1)
+        self.watch(chat=2)
+        self.watch(B, chat=3)
+        self.tick()
+        self.chain.now += 60
+        for n in range(3):
+            self.chain.liquidate(A, tx="0x" + f"{n}" * 64)
+        sent = self.tick()
+        self.assertEqual([c for c, _ in sent], [1, 2])
+        self.assertIn("Number of liquidations: 3", sent[0][1])
+        self.assertIn("0x" + "2" * 64, sent[0][1])
+
+    def test_liquidations_before_watching_are_not_reported(self):
+        self.chain.liquidate(A)
+        self.chain.now += 3600
+        self.watch(health_factor=3)
+        self.assertEqual([m for _ in range(3) for m in self.tick()], [])
+
+    def test_nobody_watching_for_a_while_does_not_bring_back_old_events(self):
+        self.watch(health_factor=3)
+        self.say(f"/unwatch {A}")
+        self.tick()
+        self.chain.liquidate(A)
+        for _ in range(6):
+            self.tick(1200)
+        self.watch(health_factor=3)
+        self.assertEqual([m for _ in range(3) for m in self.tick()], [])
+
+    def test_the_notice_waits_for_telegram_and_for_the_node(self):
+        self.watch()
+        self.tick()
+        self.chain.now += 60
+        self.chain.liquidate(A)
+        self.chain.log_error = RpcUnavailable("HTTP 503", 503)
+        body = "\n".join(t for _, t in self.tick())
+        self.assertIn("If you did not repay it yourself", body)  # the state changed and the reason is not known yet
+        self.chain.log_error = None
+        self.telegram.error = TelegramError("TimeoutError")
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(len(self.store.queued()), 1)
+        self.telegram.error = None
+        self.assertIn("was liquidated", self.tick()[0][1])
+        self.assertEqual(self.store.queued(), [])
+
+    def test_providers_that_allow_only_short_ranges(self):
+        self.watch()
+        self.chain.log_limit = 10
+        self.tick()
+        self.chain.now += 60
+        self.chain.liquidate(A)
+        self.assertIn("was liquidated", self.tick()[0][1])
+        done = [r for r in self.chain.ranges if r[1] - r[0] < 10]
+        self.assertTrue(all(b[0] == a[1] + 1 for a, b in zip(done, done[1:])))  # no block skipped or read twice
+
+    def test_every_block_is_covered_once_across_checks(self):
+        self.watch()
+        for _ in range(5):
+            self.tick()
+        self.assertTrue(self.chain.ranges)
+        self.assertTrue(all(b[0] == a[1] + 1 for a, b in zip(self.chain.ranges, self.chain.ranges[1:])))
+
+    def test_deleting_data_also_deletes_waiting_notices(self):
+        self.watch()
+        self.tick()
+        self.chain.now += 60
+        self.chain.liquidate(A)
+        self.telegram.error = TelegramError("TimeoutError")
+        self.tick()
+        self.telegram.error = None
+        self.say("/delete")
+        self.assertEqual(self.store.queued(), [])
+
+
+class TestInterruptions(BotCase):
+    def test_everyone_is_told_once_after_the_bot_was_off(self):
+        self.say(f"/watch {A}", chat=1)
+        self.say(f"/watch {B}", chat=1)
+        self.say(f"/watch {A}", chat=2)
+        self.tick()
+        sent = self.tick(8 * 3600)
+        self.assertEqual([c for c, _ in sent], [1, 2])
+        self.assertRegex(sent[0][1], r"interrupted from 1970-01-14 \d\d:\d\d UTC to 1970-01-15")
+        self.assertIn("كانت المراقبة متوقفة", sent[0][1])
+        self.assertEqual(self.tick(), [])
+
+    def test_it_waits_until_the_network_is_back(self):
+        self.say(f"/watch {A}")
+        self.tick()
+        self.telegram.error = TelegramError("gaierror")  # a computer that has just woken up
+        self.assertEqual(self.tick(8 * 3600), [])
+        self.telegram.error = None
+        self.assertIn("interrupted", self.tick()[0][1])
+
+    def test_a_liquidation_while_off_is_reported_afterwards(self):
+        self.hf(A, 1.02)
+        self.say(f"/watch {A}")
+        self.tick()
+        self.chain.now += 3600
+        self.chain.liquidate(A)
+        self.assertEqual(["interrupted" in t or "was liquidated" in t for _, t in self.tick(7 * 3600)], [True, True])
+
+    def test_short_pauses_and_first_run_are_silent(self):
+        self.say(f"/watch {A}")
+        self.assertEqual(self.tick(30 * 86_400), [])
+        self.assertEqual(self.tick(3000), [])
+
+
 class TestLoopAndStorage(BotCase):
+    def test_a_clock_set_back_does_not_stop_the_checks(self):
+        checks, times = [], iter([10_000, 10_000] + [2_800] * 10)
+        self.bot.check = lambda: checks.append(1)
+        self.bot.write_status = lambda *_: None
+        self.bot.clock = lambda: next(times)
+        self.bot.run("unused", rounds=2)
+        self.assertEqual(len(checks), 2)
+
+    def test_wrong_computer_clock_is_explained_on_the_console(self):
+        self.hf(A, 1.05)
+        self.say(f"/watch {A}")
+        for offset, word in ((3600, "behind"), (-3600, "ahead of")):
+            self.bot.clock = lambda: self.chain.now + offset
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.tick(), [])
+            self.assertIn(f"60 minutes {word} this computer's clock", err.getvalue())
+            self.assertNotIn(A, err.getvalue())
+        self.bot.clock = lambda: self.chain.now - 120  # a little behind is fine
+        self.assertIn("Level: danger", self.tick()[-1][1])
+
     def test_offset_moves_past_a_message_that_fails(self):
         self.telegram.queue = [{"update_id": 5, "message": {"chat": [], "text": "x"}},
                                {"update_id": 6, "message": {"chat": {"id": 7, "type": "private"}, "text": "/help"}}]
@@ -259,11 +492,12 @@ class TestLoopAndStorage(BotCase):
         self.assertNotIn(A, raw)
 
     def test_rejected_token_stops_the_bot(self):
-        def refuse(*_a):
-            raise TelegramError("Unauthorized", 401)
-        self.telegram.updates = refuse
-        with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit):
-            self.bot.run(d, rounds=1)
+        for code in (401, 404):
+            def refuse(*_a):
+                raise TelegramError("Unauthorized", code)
+            self.telegram.updates = refuse
+            with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit):
+                self.bot.run(d, rounds=1)
 
 
 class TestTelegramClient(unittest.TestCase):

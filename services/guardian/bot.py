@@ -3,7 +3,8 @@
 One process, one thread: wait for commands, and check every watched address on
 a fixed interval. State is saved only after Telegram accepts a message, so a
 failed send is retried at the next check. A crash between the two can repeat a
-message but cannot lose one.
+message but cannot lose one. Liquidations and interruptions are queued in the
+database and stay there until Telegram accepts them.
 
 Logs and the service report contain counts only, never chat IDs or addresses.
 
@@ -19,16 +20,16 @@ import sys
 import time
 from collections import defaultdict, deque
 from dataclasses import replace
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 from services.common.report import Provenance, build_report, write_report
 from services.common.rpc import RpcClient, RpcError, RpcUnavailable
 from services.guardian import aave, messages
 from services.guardian.risk import (
-    LEVEL_CRITICAL, LEVEL_DANGER, LEVEL_WATCH, AlertPolicy, Assessment, assess_health_factor,
-    decide_alert,
+    CLOCK_TOLERANCE_SECONDS, LEVEL_CRITICAL, LEVEL_DANGER, LEVEL_WATCH, AlertPolicy, Assessment, Thresholds,
+    assess_health_factor, decide_alert,
 )
-from services.guardian.store import Chat, Store
+from services.guardian.store import Chat, Store, Watch
 from services.guardian.telegram import TelegramClient, TelegramError
 
 SERVICE = "guardian-bot"
@@ -38,6 +39,13 @@ POLL_SECONDS = 25
 MAX_PER_CHAT = 3
 MAX_WATCHES = 500
 COMMANDS_PER_MINUTE = 10
+MAX_MISSES = 3                # Telegram failures in a row before a round is abandoned
+INTERRUPTION_SECONDS = 3600   # a longer pause between checks is reported to users
+LIQUIDATIONS_MARKER = "liquidations_block"
+SETTLED_BLOCKS = 5            # nodes behind one address can differ by a few blocks
+MAX_LOG_BLOCKS = 7_000        # about 23 hours; public nodes refuse much older logs
+MAX_LOG_SPAN, MIN_LOG_SPAN = 500, 10
+MAX_LOG_REQUESTS = 40
 ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 PRIVATE_KEY = re.compile(r"(?<![0-9a-fA-Fx])(?:0x)?[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 LEVELS = {"watch": LEVEL_WATCH, "danger": LEVEL_DANGER, "critical": LEVEL_CRITICAL}
@@ -59,14 +67,17 @@ class Bot:
                  sleep: Callable[[float], None] = time.sleep):
         self.store, self.telegram, self.rpc, self.clock, self.sleep = store, telegram, rpc, clock, sleep
         self.chain_checked = False
+        self.gone: Set[int] = set()       # chats that blocked the bot during this check
+        self.misses = 0                   # Telegram failures in a row during this check
+        self.log_span = MAX_LOG_SPAN
         self.recent: Dict[int, deque] = defaultdict(deque)
         self.stats = {"sent": 0, "sendFailures": 0, "readFailures": 0}
 
     # reading ---------------------------------------------------------------
-    def read(self, owners: List[str]) -> Dict[str, aave.Reading]:
-        """An unreachable chain gives an empty result, which callers treat as unknown."""
+    def read(self, owners: List[str]) -> Optional[aave.Snapshot]:
+        """None when the chain cannot be read, which callers treat as unknown."""
         if not owners:
-            return {}
+            return None
         try:
             if not self.chain_checked:  # the same address on another chain is another position
                 self.rpc.require_chain(aave.CHAIN_ID)
@@ -74,7 +85,7 @@ class Bot:
             return aave.read_accounts(self.rpc, owners)
         except (RpcUnavailable, RpcError):
             self.stats["readFailures"] += 1
-            return {}
+            return None
 
     def assess(self, reading: Optional[aave.Reading], previous: Optional[str]) -> Assessment:
         if reading is None:
@@ -84,41 +95,113 @@ class Bot:
 
     # sending ---------------------------------------------------------------
     def send(self, chat_id: int, text: str) -> bool:
-        try:
-            self.telegram.send(chat_id, text)
-        except TelegramError as e:
-            if e.chat_gone:
-                self.store.delete_chat(chat_id)  # the user blocked the bot: keep nothing
-            else:
-                self.stats["sendFailures"] += 1
-                if e.code == 429:
+        for attempt in range(2):
+            try:
+                self.telegram.send(chat_id, text)
+            except TelegramError as e:
+                if e.chat_gone:
+                    self.store.delete_chat(chat_id)  # the user blocked the bot: keep nothing
+                    self.gone.add(chat_id)
+                    return False
+                if e.code == 429 and attempt == 0:
                     self.sleep(min(30, max(1, e.retry_after)))
-            return False
-        self.stats["sent"] += 1
-        return True
+                    continue
+                self.stats["sendFailures"] += 1
+                # Only failures of Telegram itself count towards giving up on a
+                # round. A message refused for its content must not stop others.
+                if e.code is None or e.code == 429 or e.code >= 500:
+                    self.misses += 1
+                return False
+            self.stats["sent"] += 1
+            self.misses = 0
+            return True
+        return False
 
     # periodic check ----------------------------------------------------------
     def check(self) -> None:
+        now = int(self.clock())
+        self.gone, self.misses = set(), 0
         watches = self.store.watches()
-        readings = self.read(sorted({w.owner for w in watches}))
-        gone = set()
-        for w in watches:
-            if w.chat.chat_id in gone:
+        self.note_interruption(watches, now)
+        snapshot = self.read(sorted({w.owner for w in watches}))
+        if snapshot:
+            self.warn_about_clock(now - snapshot.observed_at)
+        self.note_liquidations(watches, snapshot)
+        for number, chat_id, text in self.store.queued():
+            if self.misses < MAX_MISSES and chat_id not in self.gone and self.send(chat_id, text):
+                self.store.dequeue(number)
+        for w in self.store.watches():  # read again: the steps above can reset state or remove a chat
+            if self.misses >= MAX_MISSES:
+                break  # Telegram is unreachable, and each try can take 20 seconds; the next check retries
+            if w.chat.chat_id in self.gone:
                 continue
-            reading = readings.get(w.owner)
-            assessment = self.assess(reading, w.previous_level)
-            decision = decide_alert(w.state, assessment, int(self.clock()), AlertPolicy(minimum_level=w.chat.minimum_level))
-            level = assessment.level if assessment.known else w.previous_level
-            if decision.alert:
-                observed = reading.observed_at if reading else None
-                text = "\n\n".join(messages.render(decision.alert, assessment, aave.PROTOCOL, w.owner, observed, lang)
-                                   for lang in messages.languages_for(w.chat.language))
-                if not self.send(w.chat.chat_id, text):
-                    if not self.store.watches(w.chat.chat_id):
-                        gone.add(w.chat.chat_id)
+            try:
+                self.check_one(w, snapshot)
+            except Exception as e:  # one bad record must not silence everyone after it
+                print(f"one watch failed: {type(e).__name__}", file=sys.stderr, flush=True)
+        self.store.set("last_check", str(now))
+
+    def check_one(self, w: Watch, snapshot: Optional[aave.Snapshot]) -> None:
+        reading = snapshot.accounts.get(w.owner) if snapshot else None
+        assessment = self.assess(reading, w.previous_level)
+        decision = decide_alert(w.state, assessment, int(self.clock()), AlertPolicy(minimum_level=w.chat.minimum_level))
+        level = assessment.level if assessment.known else w.previous_level
+        if decision.alert:
+            observed = reading.observed_at if reading else None
+            text = "\n\n".join(messages.render(decision.alert, assessment, aave.PROTOCOL, w.owner, observed, lang)
+                               for lang in messages.languages_for(w.chat.language))
+            if not self.send(w.chat.chat_id, text):
+                return
+        if (level, decision.state) != (w.previous_level, w.state):
+            self.store.save_state(w, level, decision.state)
+
+    def note_interruption(self, watches: List[Watch], now: int) -> None:
+        """After the bot was off (or the computer asleep), says so to everyone it should have been watching."""
+        last = int(self.store.get("last_check", "0"))
+        if last and now - last >= INTERRUPTION_SECONDS:
+            chats = {w.chat.chat_id: w.chat.language for w in watches}
+            self.store.queue([(chat_id, messages.interruption(last, now, language)) for chat_id, language in chats.items()],
+                             "last_check", now)
+
+    def note_liquidations(self, watches: List[Watch], snapshot: Optional[aave.Snapshot]) -> None:
+        """Tells users about liquidations since the last check. The health factor
+        alone cannot: it rises after a liquidation, which looks like good news."""
+        if not watches:
+            self.store.set(LIQUIDATIONS_MARKER, "0")  # start afresh when somebody watches again
+        if not watches or not snapshot:
+            return
+        last, seen = snapshot.block - SETTLED_BLOCKS, int(self.store.get(LIQUIDATIONS_MARKER, "0"))
+        if not seen:
+            self.store.set(LIQUIDATIONS_MARKER, str(last))
+            return
+        start = max(seen + 1, last - MAX_LOG_BLOCKS + 1)
+        for _ in range(MAX_LOG_REQUESTS):
+            if start > last:
+                return
+            end = min(last, start + self.log_span - 1)
+            try:
+                events = aave.read_liquidations(self.rpc, start, end)
+            except (RpcUnavailable, RpcError) as e:
+                if self.log_span > MIN_LOG_SPAN and (isinstance(e, RpcError) or e.code in (400, 403, 413)):
+                    self.log_span = max(MIN_LOG_SPAN, self.log_span // 5)  # some providers allow only short ranges
                     continue
-            if (level, decision.state) != (w.previous_level, w.state):
-                self.store.save_state(w, level, decision.state)
+                self.stats["readFailures"] += 1
+                print(f"liquidations could not be read: {type(e).__name__}", file=sys.stderr, flush=True)
+                return  # the marker stays, so the next check covers these blocks
+            found: Dict[str, List[aave.Liquidation]] = defaultdict(list)
+            for event in events:
+                found[event.owner].append(event)
+            hit = [w for w in watches if w.owner in found]
+            self.store.queue([(w.chat.chat_id, messages.liquidation(
+                aave.PROTOCOL, w.owner, found[w.owner][-1].tx_hash, len(found[w.owner]), w.chat.language)) for w in hit],
+                LIQUIDATIONS_MARKER, end, [(w.chat.chat_id, w.owner) for w in hit])
+            start = end + 1
+
+    @staticmethod
+    def warn_about_clock(age: int) -> None:
+        if age > Thresholds().max_data_age_seconds or age < -CLOCK_TOLERANCE_SECONDS:
+            print(f"The latest block is {abs(age) // 60} minutes {'behind' if age > 0 else 'ahead of'} this computer's "
+                  "clock, so every position is treated as unknown. Check the clock.", file=sys.stderr, flush=True)
 
     # commands ----------------------------------------------------------------
     def handle(self, update: Dict[str, Any]) -> None:
@@ -194,10 +277,11 @@ class Bot:
         watches = [w for w in self.store.watches(chat.chat_id) if only in (None, w.owner)]
         if not watches:
             return messages.reply("empty", chat.language)
-        readings = self.read([w.owner for w in watches])
+        snapshot = self.read([w.owner for w in watches])
+        readings = snapshot.accounts if snapshot else {}
         return "\n\n".join(messages.render_status(
             self.assess(readings.get(w.owner), w.previous_level), aave.PROTOCOL, w.owner,
-            readings[w.owner].observed_at if w.owner in readings else None, chat.language) for w in watches)
+            snapshot.observed_at if snapshot else None, chat.language) for w in watches)
 
     # loop ----------------------------------------------------------------------
     def poll(self, wait: int) -> None:
@@ -226,8 +310,10 @@ class Bot:
         next_check, failures = 0.0, 0
         while rounds is None or rounds > 0:
             rounds = None if rounds is None else rounds - 1
-            if self.clock() >= next_check:
-                next_check = self.clock() + CHECK_SECONDS
+            now = self.clock()
+            # The second condition covers a clock that was set back.
+            if now >= next_check or next_check - now > CHECK_SECONDS:
+                next_check = now + CHECK_SECONDS
                 try:
                     self.check()
                     self.write_status(out_dir)
@@ -237,7 +323,7 @@ class Bot:
                 self.poll(max(1, min(POLL_SECONDS, int(next_check - self.clock()))))
                 failures = 0
             except TelegramError as e:
-                if e.code == 401:
+                if e.code in (401, 404):
                     raise SystemExit("Telegram rejected the bot token")
                 failures += 1
                 print(f"polling failed: {e}", file=sys.stderr, flush=True)
@@ -250,7 +336,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument("--out-dir", default=os.path.join("data", "services"))
     a = p.parse_args(argv)
     try:
-        telegram = TelegramClient(os.environ.get(TOKEN_VARIABLE, ""))
+        telegram = TelegramClient(os.environ.get(TOKEN_VARIABLE, "").strip())
     except ValueError:
         print(f"Set {TOKEN_VARIABLE} to the token from @BotFather.", file=sys.stderr)
         return 2

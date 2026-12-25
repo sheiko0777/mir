@@ -46,10 +46,12 @@ HEADLINES = {
 TEXT = {
     "ar": {"position": "المركز", "level": "المستوى", "now": "يمكن للبروتوكول تصفية المركز الآن.",
            "drop": "تصبح التصفية ممكنة إذا هبطت قيمة الضمان نحو {drop}%.", "no_debt": "لا يوجد دين على المركز.",
+           "no_debt_check": "إذا لم تسدد الدين بنفسك، فراجع معاملات محفظتك.",
            "read": "وقت القراءة", "note": "معلومة وليست نصيحة مالية. قد يتحرك السعر أسرع من التنبيه."},
     "en": {"position": "Position", "level": "Level", "now": "The protocol can liquidate this position now.",
            "drop": "Liquidation becomes possible if the collateral value falls about {drop}%.",
            "no_debt": "The position has no debt.",
+           "no_debt_check": "If you did not repay it yourself, check your wallet's transactions.",
            "read": "Read at", "note": "Information, not financial advice. Prices can move faster than alerts."},
 }
 
@@ -107,6 +109,40 @@ def reply(key: str, setting: str, **values) -> str:
     return "\n\n".join(REPLIES[lang][key].format(**values) for lang in languages_for(setting))
 
 
+NOTICES = {
+    "ar": {
+        "liquidated": "تمت تصفية جزء من مركزك أو كله", "times": "عدد عمليات التصفية: {n}", "tx": "آخر معاملة: {url}",
+        "review": "راجع مركزك الآن. إذا بقي عليه دين، فستستمر المراقبة.", "note": "معلومة وليست نصيحة مالية.",
+        "interrupted": "كانت المراقبة متوقفة من {start} إلى {end}. لم يكن ممكنًا إرسال أي تنبيه في هذه الفترة.",
+    },
+    "en": {
+        "liquidated": "Part or all of your position was liquidated", "times": "Number of liquidations: {n}",
+        "tx": "Latest transaction: {url}",
+        "review": "Check your position now. If it still has debt, watching continues.",
+        "note": "Information, not financial advice.",
+        "interrupted": "Monitoring was interrupted from {start} to {end}. No alerts could be sent in that time.",
+    },
+}
+
+
+def liquidation(protocol: str, owner: str, tx_hash: str, count: int, setting: str) -> str:
+    blocks = []
+    for lang in languages_for(setting):
+        n = NOTICES[lang]
+        lines = [n["liquidated"], f"{TEXT[lang]['position']}: {protocol} {short_address(owner)}"]
+        if count > 1:
+            lines.append(n["times"].format(n=count))
+        if re.fullmatch(r"0x[0-9a-fA-F]{64}", tx_hash):
+            lines.append(n["tx"].format(url=f"https://etherscan.io/tx/{tx_hash}"))
+        blocks.append("\n".join(lines + [n["review"], n["note"]]))
+    return "\n\n".join(blocks)
+
+
+def interruption(start: int, end: int, setting: str) -> str:
+    return "\n\n".join(NOTICES[lang]["interrupted"].format(start=_stamp(start), end=_stamp(end))
+                       for lang in languages_for(setting))
+
+
 def level_reply(level: str, setting: str) -> str:
     return "\n\n".join(REPLIES[lang]["level_set"].format(level=LEVEL_NAMES[lang][level]) for lang in languages_for(setting))
 
@@ -154,6 +190,8 @@ def render(alert: str, assessment: Assessment, protocol: str, owner: str,
             lines.append(t["now"])
         elif assessment.level == LEVEL_NO_DEBT:
             lines.append(t["no_debt"])
+            if alert == ALERT_RECOVERED:
+                lines.append(t["no_debt_check"])
         elif assessment.distance_bps is not None:
             lines.append(t["drop"].format(drop=price_drop_percent(assessment)))
     if observed_at is not None:

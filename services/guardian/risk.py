@@ -26,6 +26,7 @@ from typing import List, Optional
 
 SCALE = 10 ** 18
 BPS = 10_000
+CLOCK_TOLERANCE_SECONDS = 300
 
 LEVEL_NO_DEBT = "NO_DEBT"
 LEVEL_SAFE = "SAFE"
@@ -118,7 +119,8 @@ def _level_with_hysteresis(distance_bps: int, t: Thresholds, previous_level: Opt
 def _stale(observed_at: Optional[int], now: Optional[int], t: Thresholds) -> bool:
     if observed_at is None or now is None:
         return False
-    return now - observed_at > t.max_data_age_seconds or observed_at > now + 60
+    # A block cannot really be in the future; allow for a clock that is a little behind.
+    return now - observed_at > t.max_data_age_seconds or observed_at > now + CLOCK_TOLERANCE_SECONDS
 
 
 def assess_collateral_ratio(collateral: int, debt: int, price: Optional[int], min_ratio: int,

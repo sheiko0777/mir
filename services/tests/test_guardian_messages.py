@@ -39,6 +39,21 @@ class TestMessages(unittest.TestCase):
         self.assertIn("can liquidate this position now", text(r.ALERT_ESCALATED, r.LEVEL_LIQUIDATABLE, "en", 0))
         self.assertNotIn("%", text(r.ALERT_DATA_UNAVAILABLE, r.LEVEL_UNKNOWN, "en"))
 
+    def test_no_debt_after_an_alert_is_not_left_unexplained(self):
+        self.assertIn("If you did not repay it yourself", text(r.ALERT_RECOVERED, r.LEVEL_NO_DEBT, "en"))
+        self.assertIn("إذا لم تسدد الدين بنفسك", text(r.ALERT_RECOVERED, r.LEVEL_NO_DEBT, "ar"))
+
+    def test_liquidation_and_interruption(self):
+        body = m.liquidation("Aave V3", OWNER, "0x" + "ab" * 32, 1, "both")
+        self.assertIn("https://etherscan.io/tx/0x" + "ab" * 32, body)
+        self.assertNotIn("Number of", body)
+        self.assertNotIn("http", m.liquidation("Aave V3", OWNER, "0x12 evil", 2, "en"))
+        self.assertIn("2025-12-25 00:00 UTC to 2025-12-25 08:00 UTC", m.interruption(1_766_620_800, 1_766_649_600, "en"))
+        for body in (m.liquidation("Aave V3", OWNER, "0x" + "ab" * 32, 2, "both"), m.interruption(0, 1, "both")):
+            self.assertNotIn("safe", body.lower())
+            self.assertNotIn("آمن", body)
+            self.assertNotIn("{", body)
+
     def test_both_languages_in_one_message(self):
         body = m.render_both(r.ALERT_REMINDER, r.Assessment(r.LEVEL_CRITICAL, 120, None), "Aave V3", OWNER, None)
         self.assertLess(body.index("تذكير يومي"), body.index("Daily reminder"))

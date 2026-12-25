@@ -2,10 +2,12 @@
 
 import io
 import json
+import time
 import unittest
+import unittest.mock
 import urllib.error
 
-from services.common.rpc import RpcClient, RpcError, RpcUnavailable
+from services.common.rpc import BATCH_PAUSE_SECONDS, RpcClient, RpcError, RpcUnavailable
 
 
 class FakeNode:
@@ -60,6 +62,29 @@ class TestRpcClient(unittest.TestCase):
         self.assertEqual(rpc.batch(calls), ["eth_call", "eth_getCode"])
         rpc.batch(calls)
         self.assertEqual(sum(isinstance(p, list) for p in node.payloads), 1)  # not tried again
+
+    def test_batches_are_tried_again_after_a_pause(self):
+        busy = [True]
+
+        def handler(payload):
+            if isinstance(payload, list):
+                return {"error": "busy"} if busy[0] else [answer(e) for e in payload]
+            return answer(payload)
+        rpc, node = client(handler)
+        calls = [("eth_call", [])] * 5
+        self.assertEqual(len(rpc.batch(calls)), 5)
+        busy[0] = False
+        node.payloads.clear()
+        with unittest.mock.patch("services.common.rpc.time.monotonic", return_value=time.monotonic() + BATCH_PAUSE_SECONDS + 1):
+            self.assertEqual(len(rpc.batch(calls)), 5)
+        self.assertEqual(len(node.payloads), 1)
+
+    def test_refusals_carry_the_http_status(self):
+        def refuse(request, timeout=None):
+            raise urllib.error.HTTPError(request.full_url, 400, "Bad Request", {}, None)
+        with self.assertRaises(RpcUnavailable) as caught:
+            RpcClient("https://node.example", opener=refuse).call("eth_getLogs", [])
+        self.assertEqual(caught.exception.code, 400)
 
     def test_scan_batches_fail_instead_of_becoming_single_requests(self):
         rpc, node = client(lambda p: {"error": "no"})

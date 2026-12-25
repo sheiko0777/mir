@@ -1,12 +1,12 @@
 """SQLite storage for the Guardian bot: the chat ID, the watched addresses,
-the user's settings and what they were last told. Nothing else is kept."""
+the user's settings, what they were last told and notices not delivered yet."""
 
 from __future__ import annotations
 
 import os
 import sqlite3
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 from services.guardian.risk import LEVEL_DANGER, AlertState
 
@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS watches (
   previous_level TEXT, told_level TEXT, told_distance INTEGER, last_alert_at INTEGER,
   blind_since INTEGER, blind_told INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (chat_id, owner));
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chats(chat_id) ON DELETE CASCADE, text TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
@@ -82,7 +84,7 @@ class Store:
         rows = self.db.execute(
             "SELECT c.chat_id, c.language, c.minimum_level, w.owner, w.previous_level, w.told_level, w.told_distance, "
             "w.last_alert_at, w.blind_since, w.blind_told FROM watches w JOIN chats c USING (chat_id) "
-            "WHERE ?1 IS NULL OR c.chat_id = ?1 ORDER BY w.rowid", (chat_id,)).fetchall()
+            "WHERE :chat IS NULL OR c.chat_id = :chat ORDER BY w.rowid", {"chat": chat_id}).fetchall()
         return [Watch(Chat(*r[:3]), r[3], r[4], AlertState(r[5], r[6], r[7], r[8], bool(r[9]))) for r in rows]
 
     def save_state(self, watch: Watch, previous_level: Optional[str], state: AlertState) -> None:
@@ -96,6 +98,25 @@ class Store:
         one = lambda q: self.db.execute(q).fetchone()[0]
         return {"users": one("SELECT COUNT(DISTINCT chat_id) FROM watches"), "watches": one("SELECT COUNT(*) FROM watches")}
 
+    # one-off notices -------------------------------------------------------
+    def queue(self, notices: Iterable[Tuple[int, str]], marker: str, value: int,
+              reset: Iterable[Tuple[int, str]] = ()) -> None:
+        """Queues (chat_id, text) notices and moves a progress marker in one
+        transaction, so a crash can neither lose nor repeat an event. Alert
+        state is cleared for the (chat_id, owner) pairs in `reset`."""
+        with self.db:
+            self.db.executemany("INSERT INTO outbox (chat_id, text) VALUES (?, ?)", list(notices))
+            self.db.executemany("UPDATE watches SET previous_level = NULL, told_level = NULL, told_distance = NULL, "
+                                "last_alert_at = NULL WHERE chat_id = ? AND owner = ?", list(reset))
+            self._put(marker, str(value))
+
+    def queued(self) -> List[Tuple[int, int, str]]:
+        return self.db.execute("SELECT id, chat_id, text FROM outbox ORDER BY id").fetchall()
+
+    def dequeue(self, number: int) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM outbox WHERE id = ?", (number,))
+
     # meta ----------------------------------------------------------------
     def get(self, key: str, default: str = "") -> str:
         row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
@@ -103,4 +124,7 @@ class Store:
 
     def set(self, key: str, value: str) -> None:
         with self.db:
-            self.db.execute("INSERT INTO meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+            self._put(key, value)
+
+    def _put(self, key: str, value: str) -> None:
+        self.db.execute("INSERT INTO meta VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))

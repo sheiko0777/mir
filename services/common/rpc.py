@@ -25,10 +25,16 @@ READ_METHODS = frozenset({
     "eth_getCode", "eth_getStorageAt", "eth_simulateV1",
 })
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+BATCH_PAUSE_SECONDS = 600
 
 
 class RpcUnavailable(Exception):
-    """Transport failure, refusal, rate limit or malformed response."""
+    """Transport failure, refusal, rate limit or malformed response.
+    `code` is the HTTP status when there was one."""
+
+    def __init__(self, reason: str = "unavailable", code: Optional[int] = None):
+        super().__init__(reason)
+        self.code = code
 
 
 class RpcError(Exception):
@@ -58,11 +64,11 @@ class RpcClient:
         self._open = opener or urllib.request.build_opener(_NoRedirect).open
         self._sleep = sleep
         self.requests = 0
-        self._batching = True  # turned off after the endpoint refuses or stalls on a batch
+        self._no_batch_until = 0.0  # monotonic; set after the endpoint refuses or stalls on a batch
 
     def _post(self, payload: Any, retries: Optional[int] = None) -> Any:
         body = json.dumps(payload).encode()
-        reason = "unknown"
+        reason, code = "unknown", None
         for attempt in range((self._retries if retries is None else retries) + 1):
             if attempt:
                 self._sleep(0.5 * 2 ** attempt)
@@ -76,15 +82,15 @@ class RpcClient:
                     raise RpcUnavailable("response too large")
                 return json.loads(raw)
             except urllib.error.HTTPError as e:
-                reason = f"HTTP {e.code}"
+                reason, code = f"HTTP {e.code}", e.code
                 if e.code != 429 and e.code < 500:
                     break
             except ValueError:
-                reason = "non-JSON response"
+                reason, code = "non-JSON response", None
                 break
             except OSError as e:
-                reason = type(e).__name__
-        raise RpcUnavailable(reason)  # the endpoint is deliberately not included
+                reason, code = type(e).__name__, None
+        raise RpcUnavailable(reason, code)  # the endpoint is deliberately not included
 
     @staticmethod
     def _result(entry: Any) -> Any:
@@ -104,7 +110,8 @@ class RpcClient:
 
     def batch(self, calls: Sequence[Tuple[str, Sequence[Any]]], fallback: bool = True) -> List[Any]:
         """Each item of the result is a value or an RpcError. Public endpoints
-        often stall on batches, so one failure switches to single requests.
+        often stall on batches, so one failure switches to single requests
+        for a while; a long-running service then tries batches again.
         Large scans pass fallback=False: the batch is retried, then fails."""
         for method, _ in calls:
             if method not in READ_METHODS:
@@ -113,12 +120,12 @@ class RpcClient:
             return []
         if not fallback:
             return self._send_batch(calls, self._retries)
-        if not self._batching:
+        if time.monotonic() < self._no_batch_until:
             return [self._value_or_error(m, p) for m, p in calls]
         try:
             return self._send_batch(calls, 0)
         except RpcUnavailable:
-            self._batching = False
+            self._no_batch_until = time.monotonic() + BATCH_PAUSE_SECONDS
             return [self._value_or_error(m, p) for m, p in calls]
 
     def _value_or_error(self, method: str, params: Sequence[Any]) -> Any:
