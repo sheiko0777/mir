@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -211,7 +212,7 @@ def observe(rpc: RpcClient, user: str, end_block: int, policy: Policy) -> List[O
     hours = list(range(policy.lookback_hours, -1, -1))
     data = SELECTOR_ACCOUNT + "0" * 24 + user[2:]
     replies = rpc.batch([("eth_call", [{"to": AAVE_V3_POOL, "data": data}, hex(end_block - 1 - h * BLOCKS_PER_HOUR)])
-                         for h in hours])
+                         for h in hours], fallback=False)
     rows = []
     for h, reply in zip(hours, replies):
         if isinstance(reply, RpcError) or not isinstance(reply, str) or len(reply) != 2 + 6 * 64:
@@ -235,7 +236,8 @@ def collect(rpc: RpcClient, policy: Policy, end_block: Optional[int] = None) -> 
     controls = _ranked(sorted(borrowers), lambda u: u)[:policy.max_controls]
 
     jobs = [(u, b) for u, b in sample] + [(u, end) for u in controls]
-    with ThreadPoolExecutor(4) as pool:
+    print(f"{len(all_first)} liquidated users; reading {len(jobs)} histories", file=sys.stderr, flush=True)
+    with ThreadPoolExecutor(3) as pool:
         def run(job):
             try:
                 return observe(rpc, job[0], job[1], policy)
