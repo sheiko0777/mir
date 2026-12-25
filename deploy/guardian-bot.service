@@ -1,0 +1,23 @@
+# Position Guardian bot on a Linux server. See docs/GUARDIAN-BOT.md.
+[Unit]
+Description=MIR Position Guardian Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mir
+WorkingDirectory=/opt/mir
+# One line: MIR_TELEGRAM_BOT_TOKEN=...   (owned by root, mode 600)
+EnvironmentFile=/etc/mir-guardian.env
+ExecStart=/usr/bin/python3 -m services.guardian.bot
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/mir/data
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
