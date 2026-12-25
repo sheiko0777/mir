@@ -14,14 +14,14 @@ const reads = new Map([
   ['0x313ce567', 10], ['0xe6a43905', 138]
 ]);
 const word = value => value.toString(16).padStart(64, '0');
-const addressWord = value => value.slice(2).padStart(64, '0');
-function quantity(value) {
+export const addressWord = value => value.slice(2).padStart(64, '0');
+export function quantity(value) {
   if (typeof value !== 'string' || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(value)) throw new Error('Invalid RPC quantity');
   const number = Number(BigInt(value));
   if (!Number.isSafeInteger(number)) throw new Error('RPC quantity too large');
   return number;
 }
-function words(value, count) {
+export function words(value, count) {
   if (typeof value !== 'string' || !new RegExp(`^0x[0-9a-fA-F]{${64 * count}}$`).test(value)) throw new Error('Invalid ABI response');
   return Array.from({ length: count }, (_, i) => BigInt(`0x${value.slice(2 + i * 64, 66 + i * 64)}`));
 }
@@ -31,22 +31,32 @@ function decodeAddress(value) {
   return `0x${number.toString(16).padStart(40, '0')}`;
 }
 
-export function createReadRpc({ url = PUBLIC_RPC, fetchImpl = fetch, pause = delay } = {}) {
+function validateRead(method, params) {
+  if (!['eth_chainId', 'eth_getBlockByNumber', 'eth_call'].includes(method)) throw new Error('RPC method is not read-only allowlisted');
+  if (method === 'eth_call') {
+    const [call, block] = params;
+    if (!call || !addressPattern.test(call.to) || Object.keys(call).some(k => !['to', 'data'].includes(k)) ||
+        typeof call.data !== 'string' || reads.get(call.data.slice(0, 10)) !== call.data.length ||
+        !/^0x[0-9a-f]+$/i.test(call.data) || !hashPattern.test(block?.blockHash) || block.requireCanonical !== true ||
+        params.length !== 2) {
+      throw new Error('Only pinned, allowlisted contract reads are permitted');
+    }
+  }
+}
+
+export function createReadRpc({ url, fetchImpl, pause } = {}) {
+  return createGuardedRpc(validateRead, { url, fetchImpl, pause });
+}
+
+// Shared transport: every request passes the caller's allowlist before any networking.
+export function createGuardedRpc(validate, { url = PUBLIC_RPC, fetchImpl = fetch, pause = delay } = {}) {
   const endpoint = new URL(url);
   if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
     throw new Error('Use an HTTPS public RPC URL without credentials or query parameters');
   }
   let id = 0;
   return async (method, params = []) => {
-    if (!['eth_chainId', 'eth_getBlockByNumber', 'eth_call'].includes(method)) throw new Error('RPC method is not read-only allowlisted');
-    if (method === 'eth_call') {
-      const [call, block] = params;
-      if (!call || !addressPattern.test(call.to) || Object.keys(call).some(k => !['to', 'data'].includes(k)) ||
-          typeof call.data !== 'string' || reads.get(call.data.slice(0, 10)) !== call.data.length ||
-          !/^0x[0-9a-f]+$/i.test(call.data) || !hashPattern.test(block?.blockHash) || block.requireCanonical !== true) {
-        throw new Error('Only pinned, allowlisted contract reads are permitted');
-      }
-    }
+    validate(method, params);
     const requestId = ++id;
     for (let attempt = 0; attempt < 3; attempt++) {
       await pause(attempt ? 250 * 2 ** attempt : 100);
@@ -64,7 +74,11 @@ export function createReadRpc({ url = PUBLIC_RPC, fetchImpl = fetch, pause = del
       let payload;
       try { payload = await response.json(); } catch { throw new Error('Invalid RPC JSON'); }
       if (payload?.jsonrpc !== '2.0' || payload.id !== requestId || payload.error || !Object.hasOwn(payload, 'result')) {
-        throw new Error('RPC response failed validation');
+        const error = new Error('RPC response failed validation');
+        // Contract-level failure is evidence about the contract, not about the provider.
+        error.reverted = payload?.jsonrpc === '2.0' && payload.id === requestId && (payload.error?.code === 3 ||
+          /^(?:execution reverted|invalid opcode|invalid jump|stack underflow|out of gas)/.test(payload.error?.message));
+        throw error;
       }
       return payload.result;
     }

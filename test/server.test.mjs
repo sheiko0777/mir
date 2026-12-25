@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { normalizeDiscovery, loadDiscovery } from '../apps/server/reports.mjs';
+import { planAgentCycle } from '../packages/agent/index.mjs';
 import { createMirServer } from '../apps/server/server.mjs';
 
 const weth = '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2';
@@ -80,4 +81,26 @@ test('HTTP API is read-only, does not expose project files and fails closed on c
   const value = await failed.json();
   assert.deepEqual(value.observations, []);
   assert.ok(value.error.includes('No sample data substituted'));
+});
+
+test('saved token risk drives evidence state and agent triage without qualifying anything', () => {
+  const risk = (level, status) => ({ status: 'assessed', mode: 'read-only-token-risk', token, blockNumber: 100, blockHash: hash, level,
+    checks: [{ id: 'BUY_SELL_SIMULATION', status, reason: 'SELL_REVERTED' }, { id: 'TOKEN_AGE', status: 'unknown', reason: 'ARCHIVE_ACCESS_REQUIRED' }] });
+  const view = entry => normalizeDiscovery({ ...report(), ...(entry && { tokenRisk: [entry] }) }, 100_001);
+  for (const [entry, evidence, reason] of [[undefined, 'unknown'], [{ status: 'unavailable', token }, 'unknown'],
+    [risk('INCOMPLETE', 'pass'), 'unknown'], [risk('ELEVATED', 'fail'), 'review', 'TOKEN_RISK_ELEVATED'], [risk('HIGH', 'fail'), 'blocked', 'TOKEN_RISK_HIGH']]) {
+    const [observation] = view(entry).observations;
+    assert.equal(observation.evidence, evidence);
+    assert.equal(observation.qualified, false);
+    assert.ok(observation.reasons.includes('TOKEN_CHECKS_UNKNOWN'));
+    assert.deepEqual(observation.reasons.filter(r => r.startsWith('TOKEN_RISK_')), reason ? [reason] : []);
+  }
+  assert.deepEqual(view(risk('HIGH', 'fail')).observations[0].tokenRisk[0].failed, [{ id: 'BUY_SELL_SIMULATION', reason: 'SELL_REVERTED' }]);
+  const plan = entry => planAgentCycle(view(entry), undefined, { nowMs: 100_001 }).report.decisions[0];
+  assert.deepEqual(plan(risk('HIGH', 'fail')).tasks, ['REVIEW_TOKEN_RISK']);
+  assert.equal(plan(risk('HIGH', 'fail')).priority, 0);
+  assert.equal(plan(risk('ELEVATED', 'fail')).priority, plan().priority);
+  for (const change of [{ level: 'SAFE' }, { level: 'INCOMPLETE' }, { blockHash: `0x${'b'.repeat(64)}` }, { checks: [] }, { token: 'x' }, { status: 'other' }]) {
+    assert.throws(() => view({ ...risk('HIGH', 'fail'), ...change }), /oken risk/);
+  }
 });
