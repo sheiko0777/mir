@@ -273,7 +273,8 @@ def _median(values: List[int]) -> Optional[int]:
     return None if not v else (v[(len(v) - 1) // 2] + v[len(v) // 2]) // 2
 
 
-def competition_census(claims: List[ClaimEvent], tx_meta: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def competition_census(claims: List[ClaimEvent], tx_meta: Dict[str, Dict[str, Any]],
+                       threshold_wei: int = DEFAULT_THRESHOLD_WEI) -> Dict[str, Any]:
     """Who wins claims. `tx_meta` maps tx_hash -> {"from":..., "to":..., and
     optionally the costs from claim_cost}. Shares are by sender: one operator
     often rotates executor contracts, which would hide concentration."""
@@ -310,7 +311,7 @@ def competition_census(claims: List[ClaimEvent], tx_meta: Dict[str, Dict[str, An
         "claims_total": len(claims),
         "claims_with_tx_meta": known,
         "claims_unattributed": unknown,
-        "claims_with_token_payout": sum(c.token_paid > 0 for c in claims),
+        "claims_covering_the_burn": sum(c.token_paid >= threshold_wei for c in claims),
         "distinct_executors": len(executors),
         "distinct_senders": len(senders),
         "top_sender_share_pct": top_share,
@@ -363,7 +364,7 @@ def analyze(raw_logs: List[Dict[str, Any]], network: str, provenance: Provenance
         "horizon_days": horizon_days,
         "status_counts": dict(Counter(r["status"] for r in rows)),
         "positions": rows,
-        "competition": competition_census(claims, tx_meta or {}),
+        "competition": competition_census(claims, tx_meta or {}, threshold_wei),
         "caveats": [
             "Attributed balances exclude fees still inside the v4 position; shortfall is an upper bound.",
             "READY means no token inventory is needed at the attributed balance; it is not a profit "
@@ -373,7 +374,8 @@ def analyze(raw_logs: List[Dict[str, Any]], network: str, provenance: Provenance
             "threshold_wei assumes minCurrency1BurnAmount = 500,000 * 1e18; read it from the "
             "deployed contract before relying on it.",
             "Net per claim = native received - native spent in Uniswap v4 swaps in the same transaction "
-            "- gas. It leaves out bids that lost, contract deployment, development and hosting.",
+            "- gas. It leaves out tokens kept or sold in another transaction, bids that lost, contract "
+            "deployment, development and hosting.",
         ],
     }
 
@@ -412,7 +414,7 @@ def render_markdown(report: Dict[str, Any], limit: int = 25) -> str:
         f"unattributed: {c['claims_unattributed']})",
         f"- Distinct executors: {c['distinct_executors']}; distinct senders: {c['distinct_senders']}; "
         f"top sender share: {c['top_sender_share_pct'] or 'UNKNOWN'}%",
-        f"- Claims that paid out any tokens (the no-inventory case): {c['claims_with_token_payout']}",
+        f"- Claims whose token payout covered the whole burn (no inventory needed): {c['claims_covering_the_burn']}",
         f"- Net after tokens and gas, {c['claims_with_known_net']} claims: total {native(c['net_native_wei_total'])}, "
         f"median {native(c['net_native_wei_median'])} native",
         "",
@@ -556,7 +558,7 @@ def envelope(payload: Dict[str, Any], network: str, provenance: Provenance, comp
         "approaching": counts.get(STATUS_APPROACHING, 0),
         "claims": comp["claims_total"],
         "topSenderSharePct": comp["top_sender_share_pct"],
-        "claimsWithoutInventory": comp["claims_with_token_payout"],
+        "claimsWithoutInventory": comp["claims_covering_the_burn"],
         "medianNetNative": None if comp["net_native_wei_median"] is None
         else f"{Decimal(comp['net_native_wei_median']) / WEI:.6f}",
     }

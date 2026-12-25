@@ -194,7 +194,13 @@ class TestClaimCost(unittest.TestCase):
         logs = [received(1, WEI, 0, 10, T0), claimed(1, WEI, 0, 11, T0 + DAY, tx="0x01")]
         c = lw.analyze(logs, "ARC", Provenance.PINNED_FIXTURE, "synthetic", tx_meta={"0x01": cost})["competition"]
         self.assertEqual(int(c["net_native_wei_total"]), WEI - 9 * WEI // 10 + WEI // 100 - 10 ** 14)
-        self.assertEqual(c["claims_with_token_payout"], 0)
+        self.assertEqual(c["claims_covering_the_burn"], 0)
+
+    def test_only_a_payout_of_the_whole_threshold_needs_no_inventory(self):
+        logs = [received(1, WEI, 700_000 * WEI, 10, T0), claimed(1, WEI, 200_000 * WEI - 1, 11, T0, tx="0x01"),
+                claimed(1, 0, 500_000 * WEI, 12, T0, tx="0x02")]
+        c = lw.analyze(logs, "ARC", Provenance.PINNED_FIXTURE, "synthetic")["competition"]
+        self.assertEqual(c["claims_covering_the_burn"], 1)
 
     def test_tokens_from_elsewhere_leave_the_net_unknown(self):
         cost = lw.claim_cost(receipt())
