@@ -16,7 +16,9 @@ const SUMMARY_LABELS = { positions: 'المراكز', ready: 'جاهزة بلا 
   users: 'مستخدمون', watches: 'عناوين تحت المراقبة', sent: 'رسائل أُرسلت', sendFailures: 'فشل إرسال', readFailures: 'فشل قراءة',
   detectionRate: 'نسبة الكشف', falseAlarmRate: 'إنذار خاطئ',
   fills: 'تحويلات منفذة', relayers: 'منفذون', topSharePct: 'حصة الأكبر %', topThreeSharePct: 'حصة أكبر ثلاثة %',
-  entries: 'قيود', unknownEntries: 'قيود مجهولة القيمة', netUsd: 'الصافي بالدولار' };
+  entries: 'قيود', unknownEntries: 'قيود مجهولة القيمة', netUsd: 'الصافي بالدولار',
+  chainsWatched: 'شبكات تحت المراقبة', chainsRead: 'شبكات قُرئت حتى آخر بلوك', chainsWithLauncher: 'شبكات عليها عقد الإطلاق',
+  rewardContracts: 'عقود تدفع للمستدعي', deploymentAlerts: 'تنبيهات نشر' };
 const LEVEL_LABELS = { NO_DEBT: 'بلا دين', SAFE: 'آمن', WATCH: 'مراقبة', DANGER: 'خطر', CRITICAL: 'حرج',
   LIQUIDATABLE: 'قابل للتصفية', UNKNOWN: 'مجهول' };
 const summaryValue = (key, value) => value === null || value === undefined ? 'مجهول'
