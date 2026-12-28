@@ -26,6 +26,8 @@ Token-risk evidence added: `npm run risk -- <token>` reads bytecode, proxy slots
 
 Gas valuation added: discovery reports carry a scenario net for each two-venue pair, in the pair's own quote token, with USDC pairs converted through a same-block WETH/USDC pool. The workspace and agent use it, and gaps consumed by costs lose priority. Gas units come from simulating the route on the real pools (`npm run test:route-gas` checks this live); the priority fee remains an assumption. See NEW-POOLS.md and SIZING.md.
 
+Market sweep added: each discovery run compares all WETH and USDC pairs shared by five V2 exchanges at the report block and simulates every apparent profit (`npm run test:market-sweep` checks its assumptions live). Uniswap V3, multi-hop routes and pairs without WETH or USDC remain uncovered. See NEW-POOLS.md.
+
 Next practical milestone: read-only protocol router quote comparisons and an evidence-based priority fee. Keep synthetic and mock-RPC adapters for offline regression checks. Real opportunity qualification remains blocked pending that evidence.
 
 Current layout: `apps/web` for the MIR dashboard, `apps/server` for read-only queries and local assets, `apps/monitor` for collection, `packages/lxr` for research math, `packages/adapters` for sources and `packages/paper` for simulation. `packages/storage` holds persistent pool snapshots; paper history is not stored there yet. Do not create empty application frameworks before these responsibilities are needed.

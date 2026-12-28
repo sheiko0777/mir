@@ -190,6 +190,8 @@ test('report tokens are checked once at the report block, and one failure stays 
   const other = `0x${'55'.repeat(20)}`, usdc = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
   const report = { blockNumber: 16, blockHash: HASH, discoveries: [{ tokens: [TOKEN, WETH] }, { baseToken: usdc, quoteToken: other }],
     followUps: [{ tokens: [TOKEN, usdc] }] };
+  const swept = await assessReportTokens(mockRpc().rpc, { ...report, discoveries: [], followUps: [], marketPairs: [{ tokens: [TOKEN, WETH] }] }, { clock: () => NOW });
+  assert.deepEqual(swept.map(r => r.token), [TOKEN]);
   const { rpc, calls } = mockRpc({ on: (m, p) => { if (m === 'eth_getCode' && p[0] === other) throw new Error('RPC HTTP 503'); } });
   const results = await assessReportTokens(rpc, report, { clock: () => NOW });
   assert.deepEqual(results.map(r => [r.token, r.status]), [[TOKEN, 'assessed'], [other, 'unavailable']]);

@@ -5,6 +5,15 @@ export const VENUES = Object.freeze({
   'uniswap-v2': FACTORY,
   'sushiswap-v2': '0xc0aee478e3658e2610c5f7a4a2e1777ce9e4f2ac'
 });
+// Venues the market sweep compares. VENUES stays separate because discovery checkpoints are keyed by it.
+// Fees were confirmed by simulation: each pool accepts the modeled output and rejects one unit more.
+export const MARKET_VENUES = Object.freeze({
+  'uniswap-v2': { factory: VENUES['uniswap-v2'], feeBps: 30 },
+  'sushiswap-v2': { factory: VENUES['sushiswap-v2'], feeBps: 30 },
+  'shibaswap': { factory: '0x115934131916c8b277dd010ee02de363c09d037c', feeBps: 30 },
+  'pancakeswap-v2': { factory: '0x1097053fd2ea711dad45caccc45eff7548fcb362', feeBps: 25 },
+  'crypto-com-defi-swap': { factory: '0x9deb29c9a4c7a88a3c0257393b7f3335338d9a9d', feeBps: 30 }
+});
 export const PUBLIC_RPC = 'https://ethereum-rpc.publicnode.com';
 const hashPattern = /^0x[0-9a-fA-F]{64}$/;
 const addressPattern = /^0x[0-9a-fA-F]{40}$/;
@@ -31,7 +40,7 @@ function decodeAddress(value) {
   return `0x${number.toString(16).padStart(40, '0')}`;
 }
 
-function validateRead(method, params) {
+export function validateRead(method, params) {
   if (!['eth_chainId', 'eth_getBlockByNumber', 'eth_call'].includes(method)) throw new Error('RPC method is not read-only allowlisted');
   if (method === 'eth_call') {
     const [call, block] = params;

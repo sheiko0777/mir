@@ -4,6 +4,8 @@ import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createReadRpc } from '../../packages/adapters/uniswap-v2.mjs';
 import { scanNewPools } from '../../packages/adapters/new-pools.mjs';
+import { createBatchRpc } from '../../packages/adapters/batched-reads.mjs';
+import { sweepMarket } from '../../packages/adapters/market-sweep.mjs';
 import { createRouteGasRpc } from '../../packages/adapters/route-gas.mjs';
 import { createRiskRpc, assessReportTokens } from '../../packages/adapters/token-risk.mjs';
 
@@ -15,6 +17,7 @@ const json = value => JSON.stringify(value, (_, v) => typeof v === 'bigint' ? v.
 await mkdir(directory, { recursive: true });
 const rpc = createReadRpc({ url: process.env.MIR_PUBLIC_RPC_URL });
 const gasRpc = createRouteGasRpc({ url: process.env.MIR_PUBLIC_RPC_URL });
+const batchRpc = createBatchRpc({ url: process.env.MIR_PUBLIC_RPC_URL });
 const riskRpc = createRiskRpc({ url: process.env.MIR_PUBLIC_RPC_URL });
 do {
   try {
@@ -26,6 +29,7 @@ do {
     catch (error) { if (error.code !== 'ENOENT') throw new Error('Checkpoint cannot be read'); }
     if (previous === undefined) throw new Error('Checkpoint state is missing');
     const result = await scanNewPools(rpc, { state: previous, limit: Number(values.limit), minGapBps: Number(values['gap-bps']), gasRpc });
+    Object.assign(result.report, await sweepMarket(batchRpc, result.report, { gasRpc, minGapBps: Number(values['gap-bps']) }));
     const tokenRisk = result.report.tokenRisk = await assessReportTokens(riskRpc, result.report);
     const name = `${result.report.blockNumber}-${Date.now()}-${process.pid}.json`;
     const reportFile = resolve(directory, name);
@@ -38,6 +42,7 @@ do {
       gapSignals: new Set([...result.report.discoveries, ...result.report.followUps]
         .filter(d => d.analysis?.gapDetected).map(d => d.tokens.join(':'))).size,
       pendingPairs: result.report.pendingPairCount, followUps: result.report.followUps.length,
+      market: { ...result.report.market, venues: undefined, rejected: undefined },
       tokenRisk: tokenRisk.map(r => ({ token: r.token, level: r.level ?? 'UNAVAILABLE' })),
       qualifiedOpportunities: 0, blockNumber: result.report.blockNumber, file: reportFile }));
     process.exitCode = 0;

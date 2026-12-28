@@ -97,6 +97,21 @@ test('over-budget, over-size and stale candidates cannot win', () => {
   assert.equal(compareSizes(data, { ...options, fxPool: data.pools[0] }, nowMs + 1800001).bestScenario, null);
   assert.equal(compareSizes({ ...data, capturedAtMs: nowMs + 1 }, { ...options, fxPool: data.pools[0] }, nowMs).bestScenario, null);
 });
+test('the size cap can be lifted explicitly, and nothing else is relaxed with it', () => {
+  const large = { ...options, inputsQuote: [snapshot().pools[0].quoteReserve / 10n], fxPool: snapshot().pools[0] };
+  const capped = compareSizes(snapshot(), large, nowMs), lifted = compareSizes(snapshot(), { ...large, maxInputBps: null }, nowMs);
+  assert.equal(capped.bestScenario, null);
+  assert.equal(capped.policy.maxInputBps, 100);
+  assert.equal(lifted.policy.maxInputBps, null);
+  assert.equal(lifted.bestScenario.inputQuote, large.inputsQuote[0]);
+  // The quote is the same; only the size limit no longer counts against it.
+  const same = capped.candidates.find(c => c.buyPool === lifted.bestScenario.buyPool);
+  assert.equal(same.scenarioNetQuote, lifted.bestScenario.scenarioNetQuote);
+  assert.deepEqual(same.reasons.filter(r => !lifted.bestScenario.reasons.includes(r)).filter(r => !/^(?:BUY|SELL)_SIZE_LIMIT$/.test(r)), []);
+  assert.equal(compareSizes(snapshot(), { ...large, maxInputBps: null }, nowMs + 1800001).bestScenario, null);
+  for (const maxInputBps of [undefined, 100]) assert.equal(compareSizes(snapshot(), { ...large, maxInputBps }, nowMs).bestScenario, null);
+  for (const maxInputBps of [0.5, -1, 10001, '100']) assert.throws(() => compareSizes(snapshot(), { ...large, maxInputBps }, nowMs));
+});
 test('quote budget includes rounded costs and admits equality but not one atomic unit less', () => {
   const data = snapshot();
   const exact = 100000000n + 600000n + 500000n;

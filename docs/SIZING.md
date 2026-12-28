@@ -38,3 +38,5 @@ The first command is prominently labeled synthetic and has no network activity. 
 The MIT-licensed `@uniswap/v2-sdk@4.21.5` is an isolated reference dependency, not a production execution engine. `npm run test:sizing-reference` invokes its real `Pair.getOutputAmount` independently for each synthetic route and checks costs, constraints and winner selection. The SDK provides swap math; gas/buffer arithmetic is independently evaluated by the harness rather than attributed to the SDK. See [reuse policy](OPEN-SOURCE-REUSE.md).
 
 Discovery reports use simulated gas units for the best route; this research command still takes gas units from the caller. Unfinished work includes router and wallet gas profiles, independent FX/risk evidence, token taxes/rebasing, durable out-of-sample paper outcomes, historical latency measurements, and independent outcome validation. A scenario model alone does not establish net profitability.
+
+The market sweep passes `maxInputBps: null`, which lifts the 1% size cap for its one computed size. Price impact is already in each quote; every other check still applies. See NEW-POOLS.md.

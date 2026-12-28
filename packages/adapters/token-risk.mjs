@@ -151,7 +151,7 @@ export async function collectTokenEvidence(rpc, token, { nowMs = Date.now(), blo
 export async function assessReportTokens(rpc, report, { clock = Date.now, concurrency = 3 } = {}) {
   const block = { number: report.blockNumber, hash: report.blockHash };
   const reference = new Set(QUOTE_TOKENS.map(q => q.address));
-  const tokens = [...new Set([...report.discoveries, ...report.followUps]
+  const tokens = [...new Set([...report.discoveries, ...report.followUps, ...(report.marketPairs ?? [])]
     .flatMap(entry => entry.tokens ?? [entry.baseToken, entry.quoteToken]))].filter(token => !reference.has(token));
   const results = new Array(tokens.length);
   let next = 0;

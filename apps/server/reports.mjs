@@ -1,5 +1,6 @@
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { MARKET_VENUES } from '../../packages/adapters/uniswap-v2.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{40}$/i;
 const HASH = /^0x[0-9a-f]{64}$/i;
@@ -47,7 +48,7 @@ function normalizeScenario(scenario, prices) {
       (status === 'cost-unknown' ? gasQuote !== null : !units(gasQuote)) ||
       !Array.isArray(scenario.reasons) || scenario.reasons.some(r => !CODE.test(r)) ||
       (costed ? !units(inputQuote) || !signed(grossQuote) || !units(bufferQuote) || !signed(netQuote) ||
-          venues.some(v => !['uniswap-v2', 'sushiswap-v2'].includes(v)) ||
+          venues.some(v => !Object.hasOwn(MARKET_VENUES, v)) ||
           // The displayed net must follow from the displayed costs.
           BigInt(netQuote) !== BigInt(grossQuote) - BigInt(gasQuote) - BigInt(bufferQuote) :
         [inputQuote, grossQuote, bufferQuote, netQuote].some(v => v !== null))) throw new Error('Invalid net scenario');
@@ -81,19 +82,34 @@ function normalizeTokenRisk(report) {
   return risks;
 }
 
+function normalizeMarket({ market, marketPairs = [] }) {
+  const invalid = () => { throw new Error('Invalid market sweep'); };
+  if (!Array.isArray(marketPairs)) invalid();
+  // Reports saved before the sweep existed carry neither field.
+  if (market === undefined) return marketPairs.length ? invalid() : null;
+  if (market?.status === 'unavailable') return marketPairs.length ? invalid() : { status: 'unavailable' };
+  const { status, venues, pairsCompared, candidates, routeFailed, belowCosts, unverified, passed } = market ?? {};
+  if (status !== 'complete' || !Array.isArray(venues) || !venues.length || venues.some(v => !Object.hasOwn(MARKET_VENUES, v?.venue)) ||
+      ![pairsCompared, candidates, routeFailed, belowCosts, unverified, passed].every(integer) ||
+      // Every lead must be accounted for, and every passed one listed.
+      candidates !== routeFailed + belowCosts + unverified + passed || passed !== marketPairs.length) invalid();
+  return { status, venueCount: venues.length, pairsCompared, candidates, routeFailed, belowCosts, unverified, passed };
+}
+
 export function normalizeDiscovery(report, nowMs = Date.now()) {
   if (!report || report.schemaVersion !== 1 || report.engine !== 'LXR' || report.mode !== 'read-only-new-pools' ||
       !integer(report.blockNumber) || !HASH.test(report.blockHash) || !integer(report.capturedAtMs) ||
       !integer(nowMs) || !Array.isArray(report.discoveries) || !Array.isArray(report.followUps ?? []) ||
-      report.discoveries.length + (report.followUps?.length ?? 0) > 200 || report.finality !== 'finalized') {
+      report.discoveries.length + (report.followUps?.length ?? 0) + (report.marketPairs?.length ?? 0) > 200 || report.finality !== 'finalized') {
     throw new Error('Invalid discovery report');
   }
   const ageMs = nowMs - report.capturedAtMs;
   const freshness = ageMs < 0 ? 'invalid-time' : ageMs > MAX_CAPTURE_AGE_MS ? 'stale' : 'recent-capture';
+  const market = normalizeMarket(report);
   const risks = normalizeTokenRisk(report);
   const observations = new Map();
   const unpricedPairs = [];
-  for (const entry of [...report.discoveries, ...(report.followUps ?? [])]) {
+  for (const entry of [...report.discoveries, ...(report.followUps ?? []), ...(report.marketPairs ?? [])]) {
     const tokens = entry.tokens ?? [entry.baseToken, entry.quoteToken];
     if (!Array.isArray(tokens) || tokens.length !== 2 || tokens.some(t => !ADDRESS.test(t)) ||
         tokens[0].toLowerCase() === tokens[1].toLowerCase()) throw new Error('Invalid report token pair');
@@ -115,7 +131,7 @@ export function normalizeDiscovery(report, nowMs = Date.now()) {
       continue;
     }
     for (const market of markets) {
-      if (!ADDRESS.test(market.pool) || !['uniswap-v2', 'sushiswap-v2'].includes(market.venue)) throw new Error('Invalid pool provenance');
+      if (!ADDRESS.test(market.pool) || !Object.hasOwn(MARKET_VENUES, market.venue)) throw new Error('Invalid pool provenance');
       const quote = QUOTES.get(market.quoteToken?.toLowerCase());
       if (market.quoteToken && !tokens.some(t => t.toLowerCase() === market.quoteToken.toLowerCase())) throw new Error('Quote token does not match observation');
       const spotGapBps = analysis?.spotGapBps == null ? null : atomic(analysis.spotGapBps);
@@ -128,14 +144,15 @@ export function normalizeDiscovery(report, nowMs = Date.now()) {
         evidence: level === 'HIGH' || reasons.includes('EMPTY_RESERVES') ? 'blocked' : level ? 'review' : 'unknown',
         tokenAge: 'unknown', blockNumber: report.blockNumber, blockHash: report.blockHash,
         capturedAtMs: report.capturedAtMs, freshness, qualified: false, netQuote: null,
-        classification: entry.classification === 'NEW_SINCE_CHECKPOINT' ? 'NEW_SINCE_CHECKPOINT' : 'FOLLOW_UP' });
+        classification: [entry.classification, observations.get(pool)?.classification].includes('NEW_SINCE_CHECKPOINT') ? 'NEW_SINCE_CHECKPOINT' :
+          entry.classification === 'MARKET_SWEEP' ? 'MARKET_SWEEP' : 'FOLLOW_UP' });
     }
   }
   return { schemaVersion: 1, available: true, dataset: 'saved-onchain', freshness,
     capturedAtMs: report.capturedAtMs, captureAgeMs: Math.max(0, ageMs),
     // Collection time is not a block timestamp or evidence of current market state.
     observedAtMs: null, blockNumber: report.blockNumber, blockHash: report.blockHash,
-    finality: 'finalized', qualifiedOpportunities: 0, netProfitKnown: false,
+    finality: 'finalized', qualifiedOpportunities: 0, netProfitKnown: false, market,
     observations: [...observations.values()], unpricedPairs, coverage: Array.isArray(report.coverage) ? report.coverage : [],
     pendingPairCount: integer(report.pendingPairCount) ? report.pendingPairCount : null };
 }
