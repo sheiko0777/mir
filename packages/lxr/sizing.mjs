@@ -6,7 +6,7 @@ const blocked = new Set(['STALE_OR_FUTURE_SNAPSHOT', 'BUY_SIZE_LIMIT', 'SELL_SIZ
 
 export function compareSizes(snapshot, { inputsQuote, gasUnits = null, priorityFeeWei = null,
   baseFeeFactorBps = 10000, fxPool = null, bufferBps = 50, budgetQuote = null,
-  minNetQuote = 0n, gasUnitsSource } = {}, nowMs = Date.now()) {
+  minNetQuote = 0n, maxInputBps = 100, gasUnitsSource } = {}, nowMs = Date.now()) {
   if (!snapshot || snapshot.chainId !== 1 || !Number.isSafeInteger(snapshot.blockNumber) || snapshot.blockNumber < 0 ||
       !/^0x[0-9a-f]{64}$/.test(snapshot.blockHash) ||
       !Number.isSafeInteger(snapshot.capturedAtMs) || snapshot.capturedAtMs < 0 ||
@@ -18,7 +18,7 @@ export function compareSizes(snapshot, { inputsQuote, gasUnits = null, priorityF
       budgetQuote !== null && (typeof budgetQuote !== 'bigint' || budgetQuote <= 0n)) throw new Error('Invalid size search policy');
   const inputs = [...new Set(inputsQuote)].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   // Reuse validated LXR quote/risk behavior; no RPC is performed during the search.
-  const reports = inputs.map(input => compareMarkets(snapshot, input, nowMs));
+  const reports = inputs.map(input => compareMarkets(snapshot, input, nowMs, { maxInputBps }));
   const first = snapshot.pools[0];
   const cost = first ? gasScenario(snapshot, { quoteToken: first.quoteToken, quoteDecimals: first.quoteDecimals,
     gasUnits, priorityFeeWei, baseFeeFactorBps, fxPool, gasUnitsSource }) : null;
@@ -46,7 +46,7 @@ export function compareSizes(snapshot, { inputsQuote, gasUnits = null, priorityF
     evaluatedAtMs: nowMs, qualifiedOpportunities: 0, netProfitKnown: false, paperFills: 0,
     quoteToken: first?.quoteToken ?? null, quoteDecimals: first?.quoteDecimals ?? null,
     policy: { strategy: 'explicit-grid-not-global-optimization', inputsQuote: inputs, bufferBps,
-      budgetQuote, minNetQuote, maxInputBps: 100, maximumQuoteEvaluations: 64 * 10 * 9 },
+      budgetQuote, minNetQuote, maxInputBps, maximumQuoteEvaluations: 64 * 10 * 9 },
     costScenario: cost, candidates, bestScenario,
     status: !bestScenario ? 'no-costed-candidate' : bestScenario.scenarioNetQuote > minNetQuote ?
       'positive-under-assumptions' : 'no-positive-scenario',

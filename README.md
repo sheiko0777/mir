@@ -54,6 +54,8 @@ LXR now detects newly appended factory pools with persistent checkpoints, distin
 
 `npm run risk -- <token address>` checks one Ethereum token for risk indicators, including a simulated buy and sell that detects blocked sales and transfer taxes. Discovery runs the same check for each token it reports. It never sends a transaction, and a clean result is not proof of safety. See [token risk guide (Arabic)](docs/TOKEN-RISK.md).
 
+Each discovery run also sweeps every WETH and USDC pair held by at least two of five V2 exchanges, then simulates each apparent profit as a real trade at a real gas price. The report counts what failed, what did not cover gas and what could not be checked. Passing routes stay unqualified.
+
 Pool monitoring now persists to a local SQLite store with restart resume, reorg invalidation, source health and backoff. `npm run monitor:status` shows whether the stored evidence is currently usable. See [monitor storage](docs/LIVE-MONITOR.md#storage-and-recovery).
 
 Still needed: full discovery/event indexing, token age and holder evidence, gas valuation, an authenticated hosted platform, historical dashboard views, durable paper journal, observability and deployment. The current server is a local read-only workspace, not a hosted multi-user service. Concentrated-liquidity pools, stable-swap curves, token taxes, MEV and cross-chain routes are unsupported. No license was selected on the owner's behalf.

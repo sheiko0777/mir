@@ -1,7 +1,8 @@
 /* MIR workspace: saved observations by default; mock figures load only by explicit selection. */
 const byId = id => document.getElementById(id);
 const shortAddress = value => value ? `${value.slice(0, 6)}…${value.slice(-4)}` : 'Unknown';
-const venueNames = { 'uniswap-v2': 'Uniswap V2', 'sushiswap-v2': 'SushiSwap V2' };
+const venueNames = { 'uniswap-v2': 'Uniswap V2', 'sushiswap-v2': 'SushiSwap V2', 'shibaswap': 'ShibaSwap',
+  'pancakeswap-v2': 'PancakeSwap V2', 'crypto-com-defi-swap': 'Crypto.com DeFi Swap' };
 const tokenNames = {
   '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2': 'WETH',
   '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': 'USDC'
@@ -84,6 +85,15 @@ function describeTokenRisk(risk) {
   const found = risk.failed.length ? risk.failed.map(c => `${words(c.id)} (${words(c.reason)})`).join(', ') : 'no indicator found';
   return `${name}: ${words(risk.level)} · ${found} · ${risk.unknown.length} unresolved`;
 }
+function describeMarket(market) {
+  if (!market) return '';
+  if (market.status !== 'complete') return 'Market sweep: could not be completed for this report, so this list is not the whole market.';
+  const some = (count, text) => count ? ` ${count} ${text}.` : '';
+  return `Market sweep: ${market.pairsCompared.toLocaleString('en-US')} pairs compared across ${market.venueCount} exchanges. ` +
+    `${market.candidates} looked profitable on reserves alone.${some(market.routeFailed, 'failed when simulated as a real trade')}` +
+    `${some(market.belowCosts, 'did not cover gas')}${some(market.unverified, 'could not be checked')}` +
+    `${market.passed ? ` ${market.passed} passed and ${market.passed === 1 ? 'is' : 'are'} listed below, still unqualified.` : ' None passed.'}`;
+}
 function describeNet(scenario) {
   if (!scenario) return 'Unknown — gas and risk evidence incomplete';
   if (scenario.status === 'cost-unknown') return 'Unknown — gas could not be valued in the quote token';
@@ -131,6 +141,7 @@ async function loadDataset() {
   dataset = null; render(); byId('export-sample').disabled = true;
   document.querySelector('.workspace-foot span').textContent = sample ? 'Loading explicit mock sample' : 'Loading saved LXR report · no live market feed';
   byId('capture-time').textContent = '';
+  byId('market-summary').hidden = true;
   document.querySelectorAll('mir-metric .metric-value').forEach(v => v.textContent = '—');
   byId('dataset-tag').textContent = 'LOADING';
   setBanner(sample ? 'LOADING MOCK SAMPLE' : 'LOADING SAVED LXR REPORT', 'No transaction execution is enabled.', 'loading');
@@ -157,6 +168,8 @@ async function loadDataset() {
       byId('dataset-tag').textContent = result.freshness === 'recent-capture' ? 'SAVED REPORT' : 'STALE / REVIEW';
       setBanner(result.freshness === 'recent-capture' ? 'SAVED ON-CHAIN OBSERVATIONS — NOT LIVE' : 'STALE OR INVALID-TIME REPORT — NOT LIVE',
         'Captured data only. Gas, token safety and current execution conditions remain unverified.', result.freshness);
+      byId('market-summary').textContent = describeMarket(result.market);
+      byId('market-summary').hidden = !result.market;
       byId('capture-time').textContent = `Captured: ${new Date(result.capturedAtMs).toLocaleString()} · block ${result.blockNumber}`;
     }
     byId('export-sample').disabled = false; render();

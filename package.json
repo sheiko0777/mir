@@ -24,6 +24,7 @@
     "test:evm": "node tools/evm/local-quote-check.mjs",
     "test:fork": "node tools/evm/fork-quote-check.mjs",
     "test:route-gas": "node tools/evm/route-gas-check.mjs",
+    "test:market-sweep": "node tools/evm/market-sweep-check.mjs",
     "test:risk-probe": "node tools/evm/risk-probe-check.mjs",
     "test:almanak": "node tools/research/run-almanak-probe.mjs",
     "test:sizing-reference": "node tools/rea/compare-sizing.mjs"

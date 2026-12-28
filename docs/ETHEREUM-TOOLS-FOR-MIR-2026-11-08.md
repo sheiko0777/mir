@@ -42,3 +42,7 @@
 - مكون الحساب الاقتصادي المحلي في [التجربة الاقتصادية](LIQUITY-ECONOMIC-EXPERIMENT.md) أُضيف واختُبر قبل هذا الاستكشاف: ستة اختبارات اقتصاد وسبعة اختبارات screen/replay نجحت. افتراضات التكلفة والمنافسة تظل مجهولة افتراضيًا.
 
 الاختيار الحالي: جامع قراءة محدود → verifier وإعادة تشغيل → حساب اقتصادي → Anvil عند توفر الحالة → متابعة ورقية. Ponder وMulticall3 تحسينان مؤجلان؛ Helios طبقة تحقق محتملة. أي ترقية لنموذج تتطلب دليلًا مستقلًا موجبًا بعد التكاليف والضغط، لا مجرد زيادة الأدوات.
+
+## Multicall3 (added later)
+
+The market sweep batches its pool reads through the deployed Multicall3 contract (`0xca11bde05977b3631167028862be2a173976ca11`) with pinned `eth_call`. Its bytecode hash is checked at the same block first, and no transaction is sent. Tokens are always read directly, never through it.
