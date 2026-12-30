@@ -77,3 +77,11 @@ Costed-size research is now available through `npm run size:demo` (explicit synt
 `npm run research` publishes a validated local research checkpoint. `GET /api/research` recomputes its bounded size matrix and provides a read-only agent preview in MIR overview and LXR. Gas remains unknown unless explicit scenario assumptions are supplied. Mock mode clears this independent panel. `npm run agent` maintains separate persistent discovery/research decision histories; page reloads do not collect data or save decisions. See [research storage and provenance](docs/RESEARCH.md) and [agent boundaries](docs/AGENT.md).
 
 `npm run paper:forward` registers a costed hypothesis before a later observation, then replays the frozen direction, size and policy on a later committed block. Its bounded atomic journal survives restarts, retains expired/unknown results and creates no balances or fills. This CLI workflow is separate from the UI preview. See [forward experiments and limitations](docs/FORWARD-EXPERIMENTS.md).
+
+## Local fleet status
+
+With MIR Bot running on the same machine, run `npm start`, open http://127.0.0.1:4173/lab.html and press **تحقق من الاتصال المحلي**. Each check reads `GET http://127.0.0.1:8050/api/fleet` once. MIR returns only the reported mode and running and total bot counts. A timeout after five seconds or invalid data returns HTTP 503. No trading commands are sent.
+
+## MIR Risk — Aave V3 Arbitrum stress study
+
+Run `npm start` and visit http://127.0.0.1:4173/stress.html. Choose the synthetic example explicitly or open a local capture. The page reads the selected file locally. See [method, limits and replay](docs/STRESS.md).

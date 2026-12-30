@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "kind": "synthetic",
+  "chainId": 42161,
+  "block": 100,
+  "fromBlock": 1,
+  "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "timestamp": "2026-12-29T00:00:00Z",
+  "failedReads": 0,
+  "oracleValid": true,
+  "wstEthUsd": "250000000000",
+  "closeBps": "5000",
+  "feeBps": "1000",
+  "accounts": [
+    {
+      "id": "0x0000000000000000000000000000000000000001",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "203000000000000",
+      "otherDebt": "0",
+      "hfWad": "985221674876847290"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000002",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "200000000000000",
+      "otherDebt": "0",
+      "hfWad": "1000000000000000000"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000003",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "199200000000000",
+      "otherDebt": "0",
+      "hfWad": "1004016064257028112"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000004",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "197000000000000",
+      "otherDebt": "0",
+      "hfWad": "1015228426395939086"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000005",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "194000000000000",
+      "otherDebt": "0",
+      "hfWad": "1030927835051546391"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000006",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "190200000000000",
+      "otherDebt": "0",
+      "hfWad": "1051524710830704521"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000007",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "187800000000000",
+      "otherDebt": "0",
+      "hfWad": "1064962726304579339"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000008",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "185000000000000",
+      "otherDebt": "0",
+      "hfWad": "1081081081081081081"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000009",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "182000000000000",
+      "otherDebt": "0",
+      "hfWad": "1098901098901098901"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000010",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "173400000000000",
+      "otherDebt": "0",
+      "hfWad": "1153402537485582468"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000011",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "162000000000000",
+      "otherDebt": "0",
+      "hfWad": "1234567901234567901"
+    },
+    {
+      "id": "0x0000000000000000000000000000000000000012",
+      "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "enabledWstWei": "1000000000000000000000",
+      "thresholdBps": "8000",
+      "bonusBps": "500",
+      "otherWeighted": "0",
+      "wstDebtWei": "0",
+      "wethDebt": "152000000000000",
+      "otherDebt": "0",
+      "hfWad": "1315789473684210526"
+    }
+  ],
+  "route": {
+    "pool": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "blockHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "referenceWad": "1250000000000000000",
+    "points": [
+      {
+        "inputWei": "400000000000000000000",
+        "outputWei": "499000000000000000000"
+      },
+      {
+        "inputWei": "800000000000000000000",
+        "outputWei": "993000000000000000000"
+      },
+      {
+        "inputWei": "1600000000000000000000",
+        "outputWei": "1965000000000000000000"
+      },
+      {
+        "inputWei": "3200000000000000000000",
+        "outputWei": "3850000000000000000000"
+      }
+    ]
+  }
+}

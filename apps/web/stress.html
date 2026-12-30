@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MIR Risk · Liquidation stress study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#081318;color:#eff6f5;font:15px/1.55 system-ui,sans-serif}
+main{max-width:1120px;margin:auto;padding:26px 4vw}header,nav,.row{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+a,small,summary{color:#70e8c3}a{text-decoration:none}header{border-bottom:1px solid #284148;padding-bottom:18px}
+strong{letter-spacing:.12em}h1{font-size:clamp(32px,5vw,54px);letter-spacing:-.045em;line-height:1.1;margin:10px 0}
+h2{font-size:20px}p,footer,th{color:#aac0c8}small{display:block;text-transform:uppercase;font:bold 12px monospace;letter-spacing:.09em}
+section,details{margin:22px 0;padding:20px;background:#0f2027;border:1px solid #263f48;border-radius:14px}
+button,select,label{font:inherit;border:1px solid #456069;border-radius:7px;background:#142d36;color:inherit;padding:8px 14px;cursor:pointer}
+button:hover,label:hover,button[aria-pressed=true],.primary{background:#70e8c3;color:#061919}
+#status{color:#ffce81;overflow-wrap:anywhere}#grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:15px}
+#grid b{display:block;font-size:25px;margin-top:6px}table{border-collapse:collapse;width:100%;white-space:nowrap;font:14px/1.5 monospace}
+td,th{text-align:right;padding:10px;border-bottom:1px solid #243e47}td:first-child,th:first-child{text-align:left}
+.scroll{overflow:auto}tr.active{color:#72ebc8;background:#17353b}.bar{display:inline-block;background:#65dcb9;height:10px;border-radius:2px}
+#chart{display:grid;grid-template-columns:80px 1fr 48px;align-items:center;gap:9px;font:14px monospace}
+summary{cursor:pointer}footer{font-size:13px;overflow-wrap:anywhere}input{max-width:100%}
+@media print{body,section,details{background:white;color:black}button,nav,select,input,label{display:none}p,small,th,footer,#status,tr.active{color:#244}section{break-inside:avoid}.scroll{overflow:visible}table{font-size:10px}}
+</style>
+<main>
+<header><a href="index.html"><strong>MIR</strong> &nbsp; / &nbsp; Risk</a><a href="lab.html">Research lab ↗</a></header>
+<br><small>Aave V3 &nbsp; / &nbsp; Arbitrum One</small>
+<h1>Liquidation stress study</h1>
+<p>What happens to this borrower sample if wstETH weakens against ETH?</p>
+<nav><label>Open snapshot &nbsp; <input type="file" id="file" accept=".json"></label><button id="demo">Load synthetic example</button></nav>
+<p id="status" role="status">Choose a local JSON snapshot or explore the example. Files stay on this device.</p>
+<div id="results" hidden>
+<section><div class="row"><small>wstETH price decline</small><nav id="shocks"></nav></div>
+<p id="context"></p><div id="grid"></div></section>
+<section><div class="row"><h2>Scenario comparison</h2><select id="limit" aria-label="Maximum quote shortfall"><option value="50">0.5% shortfall</option><option value="100" selected>1% shortfall</option><option value="200">2% shortfall</option></select></div>
+<div class="scroll"><table><thead><tr><th>Shock</th><th>HF &lt; 1</th><th>Debt exposed</th><th>WETH repay · USD</th><th>Sale · wstETH</th><th>Depth / sale</th></tr></thead><tbody id="matrix"></tbody></table></div>
+<p id="depth"></p></section>
+<section><h2>Health factor distribution</h2><div id="chart"></div><p>Each interval includes its lower bound and excludes its upper bound. Counts use unrounded health factors.</p></section>
+<section><div class="row"><h2>Borrower rankings</h2><select id="sort" aria-label="Sort positions"><option value="hf">Lowest health factor</option><option value="debt">Largest debt</option></select></div>
+<div class="scroll"><table><thead><tr><th>Account</th><th>HF</th><th>Debt</th><th>Repay · USD</th><th>Sale · wstETH</th></tr></thead><tbody id="positions"></tbody></table></div></section>
+<details open><summary>Assumptions and limitations</summary><p id="method"></p>
+<p>One pass against WETH debt using enabled wstETH only. The model holds other prices fixed. It omits dynamic close factors, residual rules, pauses, gas, competition and oracle lag. Other exposures can cross the threshold without an eligible pair.</p>
+<p>Depth / sale compares the largest qualifying single-pool sample to estimated sales. The same current quotes are used for every shock. Unfilled volume does not establish bad debt. Oracle freshness and imported evidence require independent review.</p></details>
+<nav><button id="json">Report JSON</button><button id="csv">Positions CSV</button><button id="print">Print / PDF</button></nav><br><footer id="source"></footer></div>
+</main><script type="module" src="stress.js"></script></html>

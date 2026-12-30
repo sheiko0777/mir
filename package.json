@@ -5,6 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22.13" },
   "scripts": {
+    "stress": "node tools/stress/report.mjs",
     "demo": "node apps/monitor/demo.mjs",
     "monitor": "node apps/monitor/live.mjs",
     "monitor:status": "node apps/monitor/live.mjs --status",

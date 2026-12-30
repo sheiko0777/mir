@@ -19,7 +19,7 @@ export function createMirServer({ dataDirectory = path.join(project, 'data/disco
   labDirectory = path.join(project, 'data/lab'),
   claimDirectory = path.join(path.dirname(labDirectory), 'bots/pooltogether'),
   webRoot = path.join(project, 'apps/web'), brandRoot = path.join(project, 'outputs/MIR-Brand-Kit-v2'),
-  now = Date.now } = {}) {
+  now = Date.now, fleetFetch = fetch } = {}) {
   return http.createServer(async (request, response) => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Cache-Control', 'no-store');
@@ -30,6 +30,26 @@ export function createMirServer({ dataDirectory = path.join(project, 'data/disco
     let url;
     try { url = new URL(request.url, 'http://localhost'); }
     catch { response.writeHead(400); response.end('Invalid URL'); return; }
+    if (url.pathname === '/api/fleet') {
+      response.setHeader('Content-Type', 'application/json');
+      try {
+        const upstream = await fleetFetch('http://127.0.0.1:8050/api/fleet', {
+          redirect: 'error', signal: AbortSignal.timeout(5000)
+        });
+        if (!upstream.ok) throw new Error('Fleet unavailable');
+        const { mode, bots } = await upstream.json();
+        if (!['PAPER', 'TESTNET', 'MAINNET'].includes(mode) ||
+            !Array.isArray(bots) || !bots.every(bot => typeof bot?.status === 'string')) {
+          throw new Error('Invalid telemetry');
+        }
+        response.end(JSON.stringify({ mode, total: bots.length,
+          running: bots.filter(bot => bot.status === 'RUNNING').length }));
+      } catch {
+        response.writeHead(503);
+        response.end(JSON.stringify({ error: 'Fleet unavailable' }));
+      }
+      return;
+    }
     if (url.pathname === '/api/discovery') {
       response.setHeader('Content-Type', 'application/json');
       try {
