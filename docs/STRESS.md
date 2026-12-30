@@ -28,3 +28,19 @@ The collector uses Uniswap V3 factory getPool and QuoterV2 quoteExactInputSingle
 ## Release checks
 
 Run npm test. Verify the manifest against the files, rerun from input.json in a new directory, and compare reports. Before publication independently check oracle freshness, contract versions, one position and one pool quote. A new capture can differ due to an RPC error or reorg. Never replace a failed capture with the example.
+
+## Arbitrum case study · 30 December 2026
+
+[Market brief](studies/538188840/MIR-market-brief.pdf) · [Scenario results](studies/538188840/scenarios.csv) · [Proposed pilot scope](studies/538188840/MIR-pilot-offer.pdf)
+
+Blocks 537,688,841 through 538,188,840 cover 500,000 blocks. The WETH Borrow filter identified 17 beneficiaries. The liquidation event search covered all pairs in the same Aave pool. Those populations differ. The CSV reports debt and repayment in units of 10^-8 USD and collateral sales in wei. The pilot fee is a proposal.
+
+To repeat the position study with an archive RPC, run the following from the repository root with an existing data directory and fresh output paths.
+
+```sh
+node tools/stress/capture.mjs data/study-538188840.json 500000 538188840 weth
+npm run stress -- data/study-538188840.json data/replay-538188840
+diff docs/studies/538188840/scenarios.csv data/replay-538188840/scenarios.csv
+```
+
+The separate historical margin screen used receipt gasUsed times effectiveGasPrice and prior-block Uniswap V3 quotes at fee tier 500. Two transactions remained unresolved after screening for gas exceeding collateral and estimating swap proceeds where available. The position replay does not reproduce that separate screen.
